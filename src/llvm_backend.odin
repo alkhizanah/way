@@ -1,5 +1,6 @@
 package main
 
+import "core:path/filepath"
 import "core:c"
 import "core:fmt"
 import "core:os"
@@ -67,15 +68,17 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 	llvm.SetModuleDataLayout(l.module, llvm.CreateTargetDataLayout(l.target_machine))
 	llvm.SetTarget(l.module, l.target_triple)
 
+	output_file_path := filepath.base(output_file_path)
+
+	object_file_path := fmt.tprintf("%s.o", output_file_path)
+
 	llvm.TargetMachineEmitToFile(
 		l.target_machine,
 		l.module,
-		fmt.ctprintf("%s.o", output_file_path),
+		strings.clone_to_cstring(object_file_path),
 		.ObjectFile,
 		nil,
 	)
-
-	object_file_path := fmt.tprintf("%s.o", output_file_path)
 
 	state, _, stderr, _ := os.process_exec(
 		{command = {"clang", object_file_path, "-o", output_file_path, "-lm"}},
