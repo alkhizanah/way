@@ -27,11 +27,9 @@ LLVM_Backend :: struct {
 llvm_init :: proc(l: ^LLVM_Backend, name: cstring, ir: ^Ir) {
 	l.ir = ir
 
-	llvm.InitializeAllTargetInfos()
-	llvm.InitializeAllTargets()
-	llvm.InitializeAllTargetMCs()
-	llvm.InitializeAllAsmParsers()
-	llvm.InitializeAllAsmPrinters()
+	llvm.InitializeNativeTarget()
+	llvm.InitializeNativeAsmParser()
+	llvm.InitializeNativeAsmPrinter()
 
 	l.target_triple = llvm.GetDefaultTargetTriple()
 
@@ -70,6 +68,10 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 
 	output_file_path := filepath.base(output_file_path)
 
+	when ODIN_OS == .Windows {
+		output_file_path = fmt.tprintf("%s.exe", output_file_path)
+	}
+
 	object_file_path := fmt.tprintf("%s.o", output_file_path)
 
 	llvm.TargetMachineEmitToFile(
@@ -81,7 +83,7 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 	)
 
 	state, _, stderr, _ := os.process_exec(
-		{command = {"clang", object_file_path, "-o", output_file_path, "-lm"}},
+		{command = {"clang", object_file_path, "-o", output_file_path, "-lm" when ODIN_OS != .Windows else ""}},
 		context.allocator,
 	)
 
