@@ -863,6 +863,18 @@ parse_call :: proc(p: ^Parser, callee: Ast_Index) -> Ast_Index {
 parse_function :: proc(p: ^Parser) -> Ast_Index {
 	token := advance_token(p)
 
+	/*
+		fn [generic parameters] (parameters) -> return type { block }
+	*/
+
+	generic_parameters := AST_INVALID
+
+	if peek_token(p, .Bracket_Open) {
+		generic_parameters = parse_function_generic_parameters(p)
+
+		if generic_parameters == AST_INVALID do return AST_INVALID
+	}
+
 	type := parse_function_type(p)
 
 	if type == AST_INVALID do return AST_INVALID
@@ -872,12 +884,27 @@ parse_function :: proc(p: ^Parser) -> Ast_Index {
 
 		if block == AST_INVALID do return AST_INVALID
 
-		return append_node(p, .Function, type, block, token.position)
+		function := append_node(p, .Function, type, block, token.position)
+
+		if generic_parameters != AST_INVALID {
+			return append_node(p, .Generic_Function, function, generic_parameters, token.position)
+		} else {
+			return function
+		}
 	} else if peek_token(p, .Fat_Right_Arrow) {
 		advance_token(p)
 
 		if peek_token(p, .Foreign) {
 			advance_token(p)
+
+			if generic_parameters != AST_INVALID {
+				syntax_error(
+					p.current_token.position,
+					"foreign functions cannot have generic parameters",
+				)
+
+				return AST_INVALID
+			}
 
 			return append_node(p, .Foreign_Function, type, 0, token.position)
 		} else {
@@ -891,11 +918,66 @@ parse_function :: proc(p: ^Parser) -> Ast_Index {
 
 			block := append_node(p, .Block, Ast_Index(index), 1, token.position)
 
-			return append_node(p, .Function, type, block, token.position)
+			function := append_node(p, .Function, type, block, token.position)
+
+			if generic_parameters != AST_INVALID {
+				return append_node(p, .Generic_Function, function, generic_parameters, token.position)
+			} else {
+				return function
+			}
 		}
 	} else {
+		if generic_parameters != AST_INVALID {
+			syntax_error(
+				p.current_token.position,
+				"generic functions must have a body",
+			)
+
+			return AST_INVALID
+		}
+
 		return type
 	}
+}
+
+parse_function_generic_parameters :: proc(p: ^Parser) -> Ast_Index {
+	bracket_open, ok := expect_token(p, .Bracket_Open)
+
+	if !ok do return AST_INVALID
+
+	identifiers := make([dynamic]Ast_Index)
+
+	defer delete(identifiers)
+
+	for !allow_token(p, .Bracket_Close) {
+		identifier := parse_identifier(p)
+
+		if identifier == AST_INVALID do return AST_INVALID
+
+		append(&identifiers, identifier)
+
+		if !allow_token(p, .Comma) && !peek_token(p, .Bracket_Close) {
+			syntax_error(
+				p.current_token.position,
+				"expected , or ] got %v",
+				token_tag_string[p.current_token.tag],
+			)
+
+			return AST_INVALID
+		}
+	}
+
+	identifiers_index := len(p.ast.extra)
+
+	append(&p.ast.extra, ..identifiers[:])
+
+	return append_node(
+		p,
+		.Generic_Parameters,
+		Ast_Index(identifiers_index),
+		Ast_Index(len(identifiers)),
+		bracket_open.position,
+	)
 }
 
 parse_function_type :: proc(p: ^Parser) -> Ast_Index {

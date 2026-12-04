@@ -1,5 +1,6 @@
 package main
 
+import "core:mem"
 import "base:intrinsics"
 import "core:fmt"
 import "core:math"
@@ -74,7 +75,7 @@ sema_init :: proc(s: ^Sema, ast: ^Ast) {
 	s.ast = ast
 	s.function = IR_INVALID
 	s.block = IR_INVALID
-	s.scope = make_scope(nil)
+	s.scope= make_scope(nil)
 	s.globals = make(map[string]Sema_Global_Binding)
 }
 
@@ -272,7 +273,7 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 	value := s.ir.values[value_id]
 
 	switch value.tag {
-	case .Int, .Float, .Bool, .Zero, .Null, .Type, .Function, .Foreign_Function, .String:
+	case .Int, .Float, .Bool, .Zero, .Null, .Type, .Function, .Foreign_Function, .Generic_Function, .String:
 		return true
 
 	case .Negate, .Bool_Not, .Bit_Not:
@@ -728,6 +729,9 @@ analyze_expr :: proc(
 
 	case .Field_Access:
 		return analyze_field_access(s, result_type, node, position)
+
+	case .Generic_Function:
+		return append_value(s, intern_type(s, .Void, 0, 0), .Generic_Function, Ir_Index(node.a), Ir_Index(node.b))
 
 	case:
 		sema_error(position, "unhandled expression: %v", node.tag)
@@ -1869,6 +1873,58 @@ analyze_call :: proc(
 	callee_type_id := callee_value.type
 	callee_type := s.ir.types[callee_type_id]
 
+	if callee_value.tag == .Generic_Function {
+		function_node := s.ast.nodes[callee_value.a]
+		function_type_node := s.ast.nodes[function_node.a]
+		function_return_type_node := s.ast.nodes[function_type_node.b]
+
+		generic_parameters_node := s.ast.nodes[callee_value.b]
+
+		generic_parameters_base := generic_parameters_node.a
+		generic_parameters_count := u32(generic_parameters_node.b)
+
+		generic_parameters := s.ast.extra[generic_parameters_base:][:generic_parameters_count]
+
+		generic_parameters_map := make(map[string]Ir_Index)
+
+		for generic_parameter_node_id in generic_parameters {
+			generic_parameter_node := s.ast.nodes[generic_parameter_node_id]
+
+			generic_parameter := string(s.ast.strings[generic_parameter_node.a:][:generic_parameter_node.b])
+		
+			generic_parameters_map[generic_parameter] = IR_INVALID
+		}
+
+		if result_type_id != IR_INVALID {
+			if function_return_type_node.tag == .Identifier {
+				name := string(s.ast.strings[function_return_type_node.a:][:function_return_type_node.b])
+
+				if name in generic_parameters_map {
+					generic_parameters_map[name] = result_type_id
+				}
+			}
+		}
+
+		for key, value in generic_parameters_map {
+			if value == IR_INVALID {
+				sema_error(
+					position,
+					"generic parameter '%s' could not be inferred",
+					key,
+				)
+
+				return IR_INVALID
+			}
+		}
+
+		callee_value_id = analyze_function(s, IR_INVALID, function_node, position, nil, nil, generic_parameters_map)
+		if callee_value_id == IR_INVALID do return IR_INVALID
+
+		callee_value = s.ir.values[callee_value_id]
+		callee_type_id = callee_value.type
+		callee_type = s.ir.types[callee_type_id]
+	}
+
 	if callee_value.tag == .Load && callee_type.tag == .Function {
 		callee_value_id = callee_value.a
 		callee_value = s.ir.values[callee_value_id]
@@ -1991,10 +2047,29 @@ analyze_function :: proc(
 	position: Position,
 	name: Maybe(string),
 	binding: Maybe(^Sema_Global_Binding),
+	generics: Maybe(map[string]Ir_Index) = nil
 ) -> Ir_Index {
 	function_type_node := s.ast.nodes[node.a]
 
 	parameters_node := s.ast.nodes[function_type_node.a]
+
+	old_scope := s.scope
+	s.scope = make_scope(nil)
+
+	if generics != nil {
+		for key, value in generics.(map[string]Ir_Index) {
+			s.scope.locals[key] = Sema_Local_Binding{
+				value = append_value(
+					s,
+					intern_type(s, .Type, 0, 0),
+					.Type,
+					value,
+					0,
+				),
+				constant = true,
+			}
+		}
+	}
 
 	function_type_value := analyze_function_type(s, IR_INVALID, function_type_node, position)
 
@@ -2019,7 +2094,6 @@ analyze_function :: proc(
 	}
 
 	old_function := s.function
-	old_scope := s.scope
 	old_block := s.block
 	old_loop_repeat := s.loop_repeat
 	old_loop_breaks := s.loop_breaks
@@ -2027,7 +2101,6 @@ analyze_function :: proc(
 	function_id := Ir_Index(len(s.ir.functions))
 
 	s.function = function_id
-	s.scope = make_scope(nil)
 	s.block = IR_INVALID
 	s.loop_repeat = IR_INVALID
 	s.loop_breaks = make([dynamic]Ir_Instruction_Position)

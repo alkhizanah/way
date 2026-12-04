@@ -1,0 +1,7 @@
+add :: fn [T] (a : T, b : T) -> T {
+    return a + b;
+}
+
+main :: fn () -> s32 {
+    return add(1, 2);
+}

@@ -61,6 +61,10 @@ Ast_Node_Tag :: enum {
 	Function_Type,
 	// a is an index to Function_Type and b is an index to Block
 	Function,
+	// a is an index to Function and b is an index to Generic_Parameters
+	Generic_Function,
+	// a is an index to an array of identifiers in extra, and b is the amount of identifiers
+	Generic_Parameters,
 	// a is an index to Function_Type, and it doesn't have a Block
 	Foreign_Function,
 	// a is an index into values in extra, and b is the amount of values

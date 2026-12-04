@@ -54,6 +54,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to a function
 	Function,
 
+	// a is an index into the ast node of the function and b is an index into the ast node of the generic parameters
+	Generic_Function,
+
 	// a is an index to a foreign function
 	Foreign_Function,
 
