@@ -863,10 +863,6 @@ parse_call :: proc(p: ^Parser, callee: Ast_Index) -> Ast_Index {
 parse_function :: proc(p: ^Parser) -> Ast_Index {
 	token := advance_token(p)
 
-	/*
-		fn [generic parameters] (parameters) -> return type { block }
-	*/
-
 	generic_parameters := AST_INVALID
 
 	if peek_token(p, .Bracket_Open) {
@@ -965,6 +961,15 @@ parse_function_generic_parameters :: proc(p: ^Parser) -> Ast_Index {
 
 			return AST_INVALID
 		}
+	}
+
+	if len(identifiers) == 0 {
+		syntax_error(
+			bracket_open.position,
+			"generic functions must have at least one generic parameter",
+		)
+
+		return AST_INVALID
 	}
 
 	identifiers_index := len(p.ast.extra)
