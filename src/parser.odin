@@ -617,10 +617,39 @@ parse_binary_op :: proc(p: ^Parser, a: Ast_Index, tag: Ast_Node_Tag) -> Ast_Inde
 
 parse_subscript :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {
 	token := advance_token(p)
-	index := parse_expr(p, .Lowest)
-	if index == AST_INVALID do return AST_INVALID
+
+	first_index := parse_expr(p, .Lowest)
+
+	if first_index == AST_INVALID do return AST_INVALID
+
+	more_indices := make([dynamic]Ast_Index)
+
+	for allow_token(p, .Comma) {
+		index := parse_expr(p, .Lowest)
+
+		if index == AST_INVALID do return AST_INVALID
+
+		append(&more_indices, index)
+	}
+
 	if _, ok := expect_token(p, .Bracket_Close); !ok do return AST_INVALID
-	return append_node(p, .Subscript, target, index, token.position)
+
+	if len(more_indices) > 0 {
+		base := Ast_Index(len(p.ast.extra))
+
+		append(&p.ast.extra, first_index)
+		append(&p.ast.extra, ..more_indices[:])
+
+		count := Ast_Index(len(more_indices) + 1)
+
+		b := Ast_Index(len(p.ast.extra))
+
+		append(&p.ast.extra, base, count)
+
+		return append_node(p, .Multi_Subscript, target, b, token.position)
+	} else {
+		return append_node(p, .Subscript, target, first_index, token.position)
+	}
 }
 
 parse_field_access :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {

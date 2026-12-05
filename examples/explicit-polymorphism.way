@@ -1,0 +1,14 @@
+swap :: fn [T] (a: *T, b: *T) {
+    t := a.*;
+    a.* = b.*;
+    b.* = t;
+}
+
+main :: fn () -> s64 {
+    a := 32;
+    b := 64;
+
+    swap[s64](&a, &b);
+
+    return a;
+}

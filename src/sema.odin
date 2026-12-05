@@ -1,10 +1,10 @@
 package main
 
-import "core:mem"
 import "base:intrinsics"
 import "core:fmt"
 import "core:math"
 import "core:math/rand"
+import "core:mem"
 import "core:strings"
 
 Sema_Global_Binding :: struct {
@@ -75,7 +75,7 @@ sema_init :: proc(s: ^Sema, ast: ^Ast) {
 	s.ast = ast
 	s.function = IR_INVALID
 	s.block = IR_INVALID
-	s.scope= make_scope(nil)
+	s.scope = make_scope(nil)
 	s.globals = make(map[string]Sema_Global_Binding)
 }
 
@@ -273,7 +273,16 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 	value := s.ir.values[value_id]
 
 	switch value.tag {
-	case .Int, .Float, .Bool, .Zero, .Null, .Type, .Function, .Foreign_Function, .Generic_Function, .String:
+	case .Int,
+	     .Float,
+	     .Bool,
+	     .Zero,
+	     .Null,
+	     .Type,
+	     .Function,
+	     .Foreign_Function,
+	     .Generic_Function,
+	     .String:
 		return true
 
 	case .Negate, .Bool_Not, .Bit_Not:
@@ -727,11 +736,20 @@ analyze_expr :: proc(
 	case .Subscript:
 		return analyze_subscript(s, result_type, node, position)
 
+	case .Multi_Subscript:
+		return analyze_multi_subscript(s, result_type, node, position)
+
 	case .Field_Access:
 		return analyze_field_access(s, result_type, node, position)
 
 	case .Generic_Function:
-		return append_value(s, intern_type(s, .Void, 0, 0), .Generic_Function, Ir_Index(node.a), Ir_Index(node.b))
+		return append_value(
+			s,
+			intern_type(s, .Void, 0, 0),
+			.Generic_Function,
+			Ir_Index(node.a),
+			Ir_Index(node.b),
+		)
 
 	case:
 		sema_error(position, "unhandled expression: %v", node.tag)
@@ -1701,6 +1719,54 @@ analyze_function_type :: proc(
 	return append_value(s, type_meta, .Type, function_type, 0)
 }
 
+perform_explicit_polymorphism :: proc(
+	s: ^Sema,
+	position: Position,
+	generic_function: Ir_Value,
+	explicit_arguments: []Ir_Index,
+) -> Ir_Index {
+	function_node := s.ast.nodes[generic_function.a]
+	generic_parameters_node := s.ast.nodes[generic_function.b]
+
+	generic_parameters_base := u32(generic_parameters_node.a)
+	generic_parameters_count := u32(generic_parameters_node.b)
+
+	if generic_parameters_count != u32(len(explicit_arguments)) {
+		sema_error(
+			position,
+			"generic function has %v generic parameters, but %v were provided",
+			generic_parameters_count,
+			len(explicit_arguments),
+		)
+
+		return IR_INVALID
+	}
+
+	generic_parameters_map := make(map[string]Ir_Index)
+
+	for i in 0 ..< generic_parameters_count {
+		generic_parameter_node_id := s.ast.extra[generic_parameters_base + i]
+
+		generic_parameter_node := s.ast.nodes[generic_parameter_node_id]
+
+		generic_parameter := string(
+			s.ast.strings[generic_parameter_node.a:][:generic_parameter_node.b],
+		)
+
+		generic_parameters_map[generic_parameter] = explicit_arguments[i]
+	}
+
+	return analyze_function(
+		s,
+		IR_INVALID,
+		function_node,
+		position,
+		nil,
+		nil,
+		generic_parameters_map,
+	)
+}
+
 analyze_subscript :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -1719,6 +1785,20 @@ analyze_subscript :: proc(
 	index_value := s.ir.values[index_value_id]
 	index_value_type_id := index_value.type
 	index_value_type := s.ir.types[index_value_type_id]
+
+	if target_value.tag == .Generic_Function {
+		if index_value.tag != .Type {
+			sema_error(
+				position,
+				"can not use a value of type '%s' as an explicit generic argument",
+				type_to_string_temp(s, index_value_type_id),
+			)
+
+			return IR_INVALID
+		}
+
+		return perform_explicit_polymorphism(s, position, target_value, []Ir_Index{index_value.a})
+	}
 
 	if !is_int_type(index_value_type) {
 		sema_error(
@@ -1798,6 +1878,59 @@ analyze_subscript :: proc(
 
 		return IR_INVALID
 	}
+}
+
+analyze_multi_subscript :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+) -> Ir_Index {
+	target_value_id := analyze_expr(s, IR_INVALID, node.a)
+	if target_value_id == IR_INVALID do return IR_INVALID
+
+	target_value := s.ir.values[target_value_id]
+	target_value_type_id := target_value.type
+	target_value_type := s.ir.types[target_value_type_id]
+
+	indices_base := s.ast.extra[node.b]
+	indices_count := s.ast.extra[node.b + 1]
+
+	indices := s.ast.extra[indices_base:][:indices_count]
+
+	if target_value.tag != .Generic_Function {
+		sema_error(
+			position,
+			"multi-subscript currently works only on generic functions, not '%s' values",
+			type_to_string_temp(s, target_value_type_id),
+		)
+
+		return IR_INVALID
+	}
+	
+	types := make([dynamic]Ir_Index)
+
+	for i in indices {
+		index_value_id := analyze_expr(s, IR_INVALID, i)
+
+		if index_value_id == IR_INVALID do return IR_INVALID
+
+		index_value := s.ir.values[index_value_id]
+
+		if index_value.tag != .Type {
+			sema_error(
+				position,
+				"can not use a value of type '%s' as an explicit generic argument",
+				type_to_string_temp(s, index_value.type),
+			)
+
+			return IR_INVALID
+		}
+
+		append(&types, index_value.a)
+	}
+
+	return perform_explicit_polymorphism(s, position, target_value, types[:])
 }
 
 analyze_field_access :: proc(
@@ -1890,14 +2023,18 @@ analyze_call :: proc(
 		for generic_parameter_node_id in generic_parameters {
 			generic_parameter_node := s.ast.nodes[generic_parameter_node_id]
 
-			generic_parameter := string(s.ast.strings[generic_parameter_node.a:][:generic_parameter_node.b])
-		
+			generic_parameter := string(
+				s.ast.strings[generic_parameter_node.a:][:generic_parameter_node.b],
+			)
+
 			generic_parameters_map[generic_parameter] = IR_INVALID
 		}
 
 		if result_type_id != IR_INVALID {
 			if function_return_type_node.tag == .Identifier {
-				name := string(s.ast.strings[function_return_type_node.a:][:function_return_type_node.b])
+				name := string(
+					s.ast.strings[function_return_type_node.a:][:function_return_type_node.b],
+				)
 
 				if name in generic_parameters_map {
 					generic_parameters_map[name] = result_type_id
@@ -1907,17 +2044,21 @@ analyze_call :: proc(
 
 		for key, value in generic_parameters_map {
 			if value == IR_INVALID {
-				sema_error(
-					position,
-					"generic parameter '%s' could not be inferred",
-					key,
-				)
+				sema_error(position, "generic parameter '%s' could not be inferred", key)
 
 				return IR_INVALID
 			}
 		}
 
-		callee_value_id = analyze_function(s, IR_INVALID, function_node, position, nil, nil, generic_parameters_map)
+		callee_value_id = analyze_function(
+			s,
+			IR_INVALID,
+			function_node,
+			position,
+			nil,
+			nil,
+			generic_parameters_map,
+		)
 		if callee_value_id == IR_INVALID do return IR_INVALID
 
 		callee_value = s.ir.values[callee_value_id]
@@ -2047,7 +2188,7 @@ analyze_function :: proc(
 	position: Position,
 	name: Maybe(string),
 	binding: Maybe(^Sema_Global_Binding),
-	generics: Maybe(map[string]Ir_Index) = nil
+	generics: Maybe(map[string]Ir_Index) = nil,
 ) -> Ir_Index {
 	function_type_node := s.ast.nodes[node.a]
 
@@ -2058,14 +2199,8 @@ analyze_function :: proc(
 
 	if generics != nil {
 		for key, value in generics.(map[string]Ir_Index) {
-			s.scope.locals[key] = Sema_Local_Binding{
-				value = append_value(
-					s,
-					intern_type(s, .Type, 0, 0),
-					.Type,
-					value,
-					0,
-				),
+			s.scope.locals[key] = Sema_Local_Binding {
+				value    = append_value(s, intern_type(s, .Type, 0, 0), .Type, value, 0),
 				constant = true,
 			}
 		}
@@ -2408,6 +2543,18 @@ analyze_return :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 		return_value := analyze_expr(s, return_type_id, node.b)
 
 		if return_value == IR_INVALID do return false
+
+		if s.ir.values[return_value].type != return_type_id {
+			sema_error(
+				position,
+				"function of type '%s' should return a value of type '%s', but got a value of type '%s'",
+				type_to_string_temp(s, function.type),
+				type_to_string_temp(s, return_type_id),
+				type_to_string_temp(s, s.ir.values[return_value].type),
+			)
+
+			return false
+		}
 
 		append_instruction(s, .Return, return_value, 0)
 	}

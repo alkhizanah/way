@@ -49,6 +49,8 @@ Ast_Node_Tag :: enum {
 	Gte,
 	Assign,
 	Subscript,
+	// a is the target, and b an index into the pair (base, count) of the indices
+	Multi_Subscript,
 	// like the above but b is an index to an identifier node
 	Field_Access,
 	// a is an index into statements in extra, and b is the amount of statements
