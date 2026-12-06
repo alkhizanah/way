@@ -1830,12 +1830,14 @@ analyze_subscript :: proc(
 		target_string := extract_string_value(s, target_value)
 
 		if index > u64(len(target_string)) {
-			sema_error(position, "'%v' is more than the string's length")
+			sema_error(position, "'%v' is more than the string's length", index)
+
 			return IR_INVALID
 		} else if index == u64(len(target_string)) {
 			sema_error(
 				position,
 				"'%v' is equal to the string's length, subscripting is zero-based",
+				index
 			)
 			return IR_INVALID
 		}
@@ -2038,12 +2040,41 @@ perform_implicit_polymorphism :: proc(
 			}
 		}
 
-	case .Single_Pointer_Type, .Multi_Pointer_Type, .Slice_Type:
-		if argument_type.tag == .Single_Pointer || argument_type.tag == .Multi_Pointer || argument_type.tag == .Slice {
-			child_type_node := s.ast.nodes[type_node.a]
+	case .Single_Pointer_Type:
+		if argument_type.tag != .Single_Pointer do return true
 
-			return perform_implicit_polymorphism(s, generic_parameters, child_type_node, argument_type.a, position)
-		}
+		child_type_node := s.ast.nodes[type_node.a]
+		return perform_implicit_polymorphism(
+			s,
+			generic_parameters,
+			child_type_node,
+			argument_type.a,
+			position,
+		)
+
+	case .Multi_Pointer_Type:
+		if argument_type.tag != .Multi_Pointer do return true
+
+		child_type_node := s.ast.nodes[type_node.a]
+		return perform_implicit_polymorphism(
+			s,
+			generic_parameters,
+			child_type_node,
+			argument_type.a,
+			position,
+		)
+
+	case .Slice_Type:
+		if argument_type.tag != .Slice do return true
+
+		child_type_node := s.ast.nodes[type_node.a]
+		return perform_implicit_polymorphism(
+			s,
+			generic_parameters,
+			child_type_node,
+			argument_type.a,
+			position,
+		)
 
 	case .Array_Type:
 		if argument_type.tag != .Array do return true
@@ -2323,16 +2354,21 @@ analyze_foreign_function :: proc(
 
 	function_type_node := s.ast.nodes[node.a]
 
-	parameters_node := s.ast.nodes[function_type_node.a]
-
 	function_type_value := analyze_function_type(s, IR_INVALID, function_type_node, position)
+
+	if function_type_value == IR_INVALID do return IR_INVALID
 
 	function_type_id := unchecked_value_as_type(s, function_type_value)
 
 	function_type := s.ir.types[function_type_id]
 
 	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, function_type_id, result_type_id) {
+	   !check_type_compatibility(
+			   s,
+			   position,
+			   intern_type(s, .Single_Pointer, function_type_id, 0),
+			   result_type_id,
+		   ) {
 		return IR_INVALID
 	}
 
@@ -2382,6 +2418,8 @@ analyze_function :: proc(
 
 	function_type_value := analyze_function_type(s, IR_INVALID, function_type_node, position)
 
+	if function_type_value == IR_INVALID do return IR_INVALID
+
 	function_type_id := unchecked_value_as_type(s, function_type_value)
 
 	function_type := s.ir.types[function_type_id]
@@ -2406,6 +2444,14 @@ analyze_function :: proc(
 	old_block := s.block
 	old_loop_repeat := s.loop_repeat
 	old_loop_breaks := s.loop_breaks
+
+	defer {
+		s.function = old_function
+		s.block = old_block
+		s.scope = old_scope
+		s.loop_breaks = old_loop_breaks
+		s.loop_repeat = old_loop_repeat
+	}
 
 	function_id := Ir_Index(len(s.ir.functions))
 
@@ -2483,12 +2529,6 @@ analyze_function :: proc(
 	}
 
 	function := &s.ir.functions[function_id]
-
-	s.function = old_function
-	s.block = old_block
-	s.scope = old_scope
-	s.loop_breaks = old_loop_breaks
-	s.loop_repeat = old_loop_repeat
 
 	return function_value
 }
