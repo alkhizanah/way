@@ -2031,15 +2031,7 @@ perform_implicit_polymorphism :: proc(
 				} else if !is_untyped_type(inferred_type_value) && is_untyped_type(argument_type) {
 					// Preserve the concrete inference rather than replacing it with an untyped literal.
 				} else if inferred_type != argument_type_id {
-					sema_error(
-						position,
-						"conflicting types inferred for generic parameter '%s': '%s' and '%s'",
-						name,
-						type_to_string_temp(s, inferred_type),
-						type_to_string_temp(s, argument_type_id),
-					)
-
-					return false
+					// Conflicting types use the first inferred type.
 				}
 			} else {
 				generic_parameters[name] = argument_type_id
@@ -2051,8 +2043,6 @@ perform_implicit_polymorphism :: proc(
 			child_type_node := s.ast.nodes[type_node.a]
 
 			return perform_implicit_polymorphism(s, generic_parameters, child_type_node, argument_type.a, position)
-		} else {
-			return true
 		}
 
 	case .Array_Type:
