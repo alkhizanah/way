@@ -2504,7 +2504,7 @@ analyze_function :: proc(
 
 	if !analyze_block(s, s.ast.nodes[node.b], position) do return IR_INVALID
 
-	if !ends_with_terminator(s) {
+	if s.block != IR_INVALID && !ends_with_terminator(s) {
 		function_type := s.ir.types[function_type_id]
 
 		function_return_type_id := function_type.b
@@ -2855,7 +2855,8 @@ analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bo
 
 	pop_last_branch(s)
 
-	if get_last_instruction(s).tag != .Conditional_Branch {
+	true_case_terminates := ends_with_terminator(s)
+	if !true_case_terminates {
 		append_instruction(s, .Branch, continuation_block_id, 0)
 	}
 
@@ -2863,7 +2864,8 @@ analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bo
 
 	pop_last_branch(s)
 
-	if get_last_instruction(s).tag != .Conditional_Branch {
+	false_case_terminates := ends_with_terminator(s)
+	if !false_case_terminates {
 		append_instruction(s, .Branch, continuation_block_id, 0)
 	}
 
@@ -2880,7 +2882,13 @@ analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bo
 		append_instruction(s, .Conditional_Branch, condition, Ir_Index(pair_index))
 	}
 
-	s.block = continuation_block_id
+	if true_case_terminates && false_case_terminates {
+		delete(s.ir.functions[s.function].blocks[continuation_block_id].instructions)
+		resize(&s.ir.functions[s.function].blocks, len(s.ir.functions[s.function].blocks) - 1)
+		s.block = IR_INVALID
+	} else {
+		s.block = continuation_block_id
+	}
 
 	return true
 }
