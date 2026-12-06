@@ -2011,16 +2011,128 @@ perform_implicit_polymorphism :: proc(
 	s: ^Sema,
 	generic_parameters: ^map[string]Ir_Index,
 	type_node: Ast_Node,
-	actual_type: Ir_Index,
-) {
+	argument_type_id: Ir_Index,
+	position: Position,
+) -> bool {
+	argument_type := s.ir.types[argument_type_id]
+
 	#partial switch (type_node.tag) {
 	case .Identifier:
 		name := string(s.ast.strings[type_node.a:][:type_node.b])
 
 		if name in generic_parameters {
-			generic_parameters[name] = actual_type
+			inferred_type, already_inferred := generic_parameters[name]
+
+			if already_inferred && inferred_type != IR_INVALID {
+				inferred_type_value := s.ir.types[inferred_type]
+
+				if is_untyped_type(inferred_type_value) && !is_untyped_type(argument_type) {
+					generic_parameters[name] = argument_type_id
+				} else if !is_untyped_type(inferred_type_value) && is_untyped_type(argument_type) {
+					// Preserve the concrete inference rather than replacing it with an untyped literal.
+				} else if inferred_type != argument_type_id {
+					sema_error(
+						position,
+						"conflicting types inferred for generic parameter '%s': '%s' and '%s'",
+						name,
+						type_to_string_temp(s, inferred_type),
+						type_to_string_temp(s, argument_type_id),
+					)
+
+					return false
+				}
+			} else {
+				generic_parameters[name] = argument_type_id
+			}
 		}
+
+	case .Single_Pointer_Type, .Multi_Pointer_Type, .Slice_Type:
+		if argument_type.tag == .Single_Pointer || argument_type.tag == .Multi_Pointer || argument_type.tag == .Slice {
+			child_type_node := s.ast.nodes[type_node.a]
+
+			return perform_implicit_polymorphism(s, generic_parameters, child_type_node, argument_type.a, position)
+		} else {
+			return true
+		}
+
+	case .Array_Type:
+		if argument_type.tag != .Array do return true
+
+		u32_type_id := intern_type(s, .Unsigned_Int, 32, 0)
+		len_value_id := analyze_expr(s, u32_type_id, type_node.b)
+		if len_value_id == IR_INVALID do return false
+
+		len_value := s.ir.values[len_value_id]
+		if len_value.tag != .Int do return true
+
+		count := extract_int_value(len_value)
+		if u64(argument_type.b) != count do return true
+
+		child_type_node := s.ast.nodes[type_node.a]
+		return perform_implicit_polymorphism(
+			s,
+			generic_parameters,
+			child_type_node,
+			argument_type.a,
+			position,
+		)
+
+	case .Function_Type:
+		function_type_id := argument_type_id
+
+		if argument_type.tag == .Single_Pointer {
+			function_type_id = argument_type.a
+			argument_type = s.ir.types[function_type_id]
+		}
+
+		if argument_type.tag != .Function do return true
+
+		parameter_nodes := s.ast.nodes[type_node.a]
+		argument_parameter_count := u32(s.ir.extra[argument_type.a])
+		if u32(parameter_nodes.b) != argument_parameter_count do return true
+
+		if parameter_nodes.tag == .Function_Named_Parameters {
+			for i in 0 ..< argument_parameter_count {
+				parameter_type_node_id := s.ast.extra[parameter_nodes.a + Ast_Index(i * 2 + 1)]
+				argument_parameter_type_id := s.ir.extra[argument_type.a + 1 + Ir_Index(i)]
+
+				if !perform_implicit_polymorphism(
+					s,
+					generic_parameters,
+					s.ast.nodes[parameter_type_node_id],
+					argument_parameter_type_id,
+					position,
+				) {
+					return false
+				}
+			}
+		} else {
+			for i in 0 ..< argument_parameter_count {
+				parameter_type_node_id := s.ast.extra[parameter_nodes.a + Ast_Index(i)]
+				argument_parameter_type_id := s.ir.extra[argument_type.a + 1 + Ir_Index(i)]
+
+				if !perform_implicit_polymorphism(
+					s,
+					generic_parameters,
+					s.ast.nodes[parameter_type_node_id],
+					argument_parameter_type_id,
+					position,
+				) {
+					return false
+				}
+			}
+		}
+
+		return perform_implicit_polymorphism(
+			s,
+			generic_parameters,
+			s.ast.nodes[type_node.b],
+			argument_type.b,
+			position,
+		)
 	}
+
+	return true
 }
 
 analyze_call :: proc(
@@ -2072,6 +2184,17 @@ analyze_call :: proc(
 			generic_parameters_map[generic_parameter] = IR_INVALID
 		}
 
+		if call_arguments_count != u32(function_parameters_count) {
+			sema_error(
+				position,
+				"expected '%v' argument(s), but got '%v'",
+				function_parameters_count,
+				call_arguments_count,
+			)
+
+			return IR_INVALID
+		}
+
 		for i in 0 ..< call_arguments_count {
 			call_argument_id := s.ast.extra[call_arguments_base + Ast_Index(i)]
 
@@ -2085,23 +2208,29 @@ analyze_call :: proc(
 		for i in 0 ..< function_parameters_count {
 			parameter_type_node := s.ast.nodes[s.ast.extra[function_parameters_base + i * 2 + 1]]
 
-			perform_implicit_polymorphism(
+			if !perform_implicit_polymorphism(
 				s,
 				&generic_parameters_map,
 				parameter_type_node,
 				s.ir.values[call_arguments[i]].type,
-			)
+				position,
+			) {
+				return IR_INVALID
+			}
 		}
 
 		resize(&call_arguments, 0)
 
 		if result_type_id != IR_INVALID {
-			perform_implicit_polymorphism(
+			if !perform_implicit_polymorphism(
 				s,
 				&generic_parameters_map,
 				function_return_type_node,
 				result_type_id,
-			)
+				position,
+			) {
+				return IR_INVALID
+			}
 		}
 
 		for key, value in generic_parameters_map {

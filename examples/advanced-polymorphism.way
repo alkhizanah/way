@@ -1,0 +1,11 @@
+apply :: fn [T] (f: *fn (T) -> T, value: T) -> T {
+    return f(value);
+}
+
+identity :: fn (x: s32) -> s32 {
+    return x;
+}
+
+main :: fn () -> s32 {
+    return apply(identity, 42);
+}
