@@ -185,15 +185,15 @@ intern_type :: proc(s: ^Sema, tag: Ir_Type_Tag, a: Ir_Index, b: Ir_Index) -> Ir_
 
 			if return_type != other_return_type do continue retry
 
-			parameter_types_len := s.ir.extra[type.a]
-			other_parameter_types_len := s.ir.extra[other.a]
+			parameter_types_count := s.ir.extra[type.a]
+			other_parameter_types_count := s.ir.extra[other.a]
 
-			if parameter_types_len != other_parameter_types_len do continue retry
+			if parameter_types_count != other_parameter_types_count do continue retry
 
 			parameter_types_base := type.a + 1
 			other_parameter_types_base := other.a + 1
 
-			for i in 0 ..< parameter_types_len {
+			for i in 0 ..< parameter_types_count {
 				if s.ir.extra[parameter_types_base + i] !=
 				   s.ir.extra[other_parameter_types_base + i] {
 					continue retry
@@ -743,6 +743,20 @@ analyze_expr :: proc(
 		return analyze_field_access(s, result_type, node, position)
 
 	case .Generic_Function:
+		function_node := s.ast.nodes[node.a]
+		function_type_node := s.ast.nodes[function_node.a]
+		parameters_node := s.ast.nodes[function_type_node.a]
+		parameter_nodes_count := parameters_node.b
+
+		if parameters_node.tag != .Function_Named_Parameters && parameter_nodes_count > 0 {
+			sema_error(
+				position,
+				"regular functions must have named parameters, foreign functions don't",
+			)
+
+			return IR_INVALID
+		}
+
 		return append_value(
 			s,
 			intern_type(s, .Void, 0, 0),
@@ -1648,7 +1662,7 @@ analyze_function_type :: proc(
 	parameters_node := s.ast.nodes[node.a]
 
 	parameter_nodes_base := parameters_node.a
-	parameter_nodes_len := parameters_node.b
+	parameter_nodes_count := parameters_node.b
 
 	parameter_types := make([dynamic]Ir_Index)
 
@@ -1658,7 +1672,7 @@ analyze_function_type :: proc(
 		seen := make(map[string]Position)
 		defer delete(seen)
 
-		for i in 0 ..< parameter_nodes_len {
+		for i in 0 ..< parameter_nodes_count {
 			parameter_name_node_id := s.ast.extra[parameter_nodes_base + i * 2]
 
 			parameter_name_node := s.ast.nodes[parameter_name_node_id]
@@ -1687,7 +1701,7 @@ analyze_function_type :: proc(
 			append(&parameter_types, unchecked_value_as_type(s, parameter_type_value))
 		}
 	} else {
-		for i in 0 ..< parameter_nodes_len {
+		for i in 0 ..< parameter_nodes_count {
 			parameter_type_value := analyze_expr(
 				s,
 				type_meta,
@@ -1907,7 +1921,7 @@ analyze_multi_subscript :: proc(
 
 		return IR_INVALID
 	}
-	
+
 	types := make([dynamic]Ir_Index)
 
 	for i in indices {
@@ -1993,6 +2007,22 @@ analyze_field_access :: proc(
 	}
 }
 
+perform_implicit_polymorphism :: proc(
+	s: ^Sema,
+	generic_parameters: ^map[string]Ir_Index,
+	type_node: Ast_Node,
+	actual_type: Ir_Index,
+) {
+	#partial switch (type_node.tag) {
+	case .Identifier:
+		name := string(s.ast.strings[type_node.a:][:type_node.b])
+
+		if name in generic_parameters {
+			generic_parameters[name] = actual_type
+		}
+	}
+}
+
 analyze_call :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -2006,9 +2036,21 @@ analyze_call :: proc(
 	callee_type_id := callee_value.type
 	callee_type := s.ir.types[callee_type_id]
 
+	call_arguments_node := s.ast.nodes[node.b]
+
+	call_arguments_base := call_arguments_node.a
+	call_arguments_count := u32(call_arguments_node.b)
+
+	call_arguments := make([dynamic]Ir_Index)
+
 	if callee_value.tag == .Generic_Function {
 		function_node := s.ast.nodes[callee_value.a]
 		function_type_node := s.ast.nodes[function_node.a]
+
+		function_parameters_node := s.ast.nodes[function_type_node.a]
+		function_parameters_base := function_parameters_node.a
+		function_parameters_count := function_parameters_node.b
+
 		function_return_type_node := s.ast.nodes[function_type_node.b]
 
 		generic_parameters_node := s.ast.nodes[callee_value.b]
@@ -2030,16 +2072,36 @@ analyze_call :: proc(
 			generic_parameters_map[generic_parameter] = IR_INVALID
 		}
 
-		if result_type_id != IR_INVALID {
-			if function_return_type_node.tag == .Identifier {
-				name := string(
-					s.ast.strings[function_return_type_node.a:][:function_return_type_node.b],
-				)
+		for i in 0 ..< call_arguments_count {
+			call_argument_id := s.ast.extra[call_arguments_base + Ast_Index(i)]
 
-				if name in generic_parameters_map {
-					generic_parameters_map[name] = result_type_id
-				}
-			}
+			call_argument := analyze_expr(s, IR_INVALID, call_argument_id)
+
+			if call_argument == IR_INVALID do return IR_INVALID
+
+			append(&call_arguments, call_argument)
+		}
+
+		for i in 0 ..< function_parameters_count {
+			parameter_type_node := s.ast.nodes[s.ast.extra[function_parameters_base + i * 2 + 1]]
+
+			perform_implicit_polymorphism(
+				s,
+				&generic_parameters_map,
+				parameter_type_node,
+				s.ir.values[call_arguments[i]].type,
+			)
+		}
+
+		resize(&call_arguments, 0)
+
+		if result_type_id != IR_INVALID {
+			perform_implicit_polymorphism(
+				s,
+				&generic_parameters_map,
+				function_return_type_node,
+				result_type_id,
+			)
 		}
 
 		for key, value in generic_parameters_map {
@@ -2096,10 +2158,16 @@ analyze_call :: proc(
 	callee_parameters_base := callee_type.a + 1
 	callee_parameters_count := u32(s.ir.extra[callee_type.a])
 
-	call_arguments_node := s.ast.nodes[node.b]
+	for i in 0 ..< call_arguments_count {
+		callee_parameter_type := s.ir.extra[callee_parameters_base + Ir_Index(i)]
+		call_argument_id := s.ast.extra[call_arguments_base + Ast_Index(i)]
 
-	call_arguments_base := call_arguments_node.a
-	call_arguments_count := u32(call_arguments_node.b)
+		call_argument := analyze_expr(s, callee_parameter_type, call_argument_id)
+
+		if call_argument == IR_INVALID do return IR_INVALID
+
+		append(&call_arguments, call_argument)
+	}
 
 	if callee_parameters_count != call_arguments_count {
 		sema_error(
@@ -2110,19 +2178,6 @@ analyze_call :: proc(
 		)
 
 		return IR_INVALID
-	}
-
-	call_arguments := make([dynamic]Ir_Index)
-
-	for i in 0 ..< call_arguments_count {
-		callee_parameter_type := s.ir.extra[callee_parameters_base + Ir_Index(i)]
-		call_argument_id := s.ast.extra[call_arguments_base + Ast_Index(i)]
-
-		call_argument := analyze_expr(s, callee_parameter_type, call_argument_id)
-
-		if call_argument == IR_INVALID do return IR_INVALID
-
-		append(&call_arguments, call_argument)
 	}
 
 	call_arguments_index := len(s.ir.extra)
@@ -2243,9 +2298,9 @@ analyze_function :: proc(
 	append(&s.ir.functions, Ir_Function{type = function_type_id, name = name})
 
 	parameter_nodes_base := parameters_node.a
-	parameter_nodes_len := parameters_node.b
+	parameter_nodes_count := parameters_node.b
 
-	if parameters_node.tag != .Function_Named_Parameters && parameter_nodes_len > 0 {
+	if parameters_node.tag != .Function_Named_Parameters && parameter_nodes_count > 0 {
 		sema_error(
 			position,
 			"regular functions must have named parameters, foreign functions don't",
@@ -2267,7 +2322,7 @@ analyze_function :: proc(
 		binding.(^Sema_Global_Binding).state = .Analyzed
 	}
 
-	for i in 0 ..< parameter_nodes_len {
+	for i in 0 ..< parameter_nodes_count {
 		parameter_name_node_id := s.ast.extra[parameter_nodes_base + i * 2]
 
 		parameter_name_node := s.ast.nodes[parameter_name_node_id]
