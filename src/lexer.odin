@@ -44,6 +44,7 @@ Token_Tag :: enum {
 	Greater_Than,
 	Less_Than_Equal,
 	Greater_Than_Equal,
+	Double_Dot,
 	Ellipsis,
 	Right_Arrow,
 	Fat_Right_Arrow,
@@ -104,9 +105,10 @@ token_tag_string := [Token_Tag]string {
 	.Greater_Than       = ">",
 	.Less_Than_Equal    = "<=",
 	.Greater_Than_Equal = ">=",
+	.Double_Dot         = "..",
 	.Ellipsis           = "...",
 	.Right_Arrow        = "->",
-	.Fat_Right_Arrow        = "=>",
+	.Fat_Right_Arrow    = "=>",
 	.Colon              = ":",
 	.Bit_Left_Shift     = "<<",
 	.Bit_Right_Shift    = ">>",
@@ -124,7 +126,7 @@ token_tag_string := [Token_Tag]string {
 	.Fn                 = "fn",
 	.While              = "while",
 	.For                = "for",
-	.In = "in",
+	.In                 = "in",
 	.If                 = "if",
 	.Else               = "else",
 	.True               = "true",
@@ -267,7 +269,7 @@ next_token :: proc(l: ^Lexer) -> (token: Token) {
 			next_rune(l)
 		}
 
-		if l.character == '.' {
+		if l.character == '.' && peek_rune(l) != '.' {
 			is_float = true
 
 			next_rune(l)
@@ -423,13 +425,20 @@ next_token :: proc(l: ^Lexer) -> (token: Token) {
 		token.tag = .Percent
 
 	case '.':
-		if l.character == '.' && peek_rune(l) == '.' {
-			next_rune(l)
+		if l.character == '.' {
 			next_rune(l)
 
-			token.value = "..."
+			if l.character == '.' {
+				next_rune(l)
 
-			token.tag = .Ellipsis
+				token.value = "..."
+
+				token.tag = .Ellipsis
+			} else {
+				token.value = ".."
+
+				token.tag = .Double_Dot
+			}
 		} else {
 			token.tag = .Dot
 		}

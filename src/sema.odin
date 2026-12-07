@@ -478,13 +478,13 @@ extract_float_value :: proc(container: $T) -> f64 {
 	return transmute(f64)((upper_bits << 32) | lower_bits)
 }
 
-check_type_compatibility :: proc(s: ^Sema, position: Position, a: Ir_Index, b: Ir_Index) -> bool {
+check_type_compatibility :: proc(s: ^Sema, position: Position, provided: Ir_Index, expected: Ir_Index) -> bool {
 	if a != b {
 		sema_error(
 			position,
-			"incompatible types '%s' and '%s'",
-			type_to_string_temp(s, a),
-			type_to_string_temp(s, b),
+			"expected '%s', got '%s'",
+			type_to_string_temp(s, expected),
+			type_to_string_temp(s, provided),
 		)
 
 		return false
@@ -541,6 +541,11 @@ analyze_global_binding :: proc(s: ^Sema, binding: ^Sema_Global_Binding) -> bool 
 
 		if type_value == IR_INVALID do return false
 
+		if s.ir.values[type_value].type != type_meta {
+			sema_error(binding.syntax.name.position, "expected a type, got '%s'", type_to_string_temp(s, s.ir.values[type_value].type))
+			return false
+		}
+
 		explicit_type = unchecked_value_as_type(s, type_value)
 	}
 
@@ -558,6 +563,8 @@ analyze_global_binding :: proc(s: ^Sema, binding: ^Sema_Global_Binding) -> bool 
 		)
 
 		if binding.value == IR_INVALID do return false
+
+		if !check_type_compatibility(s, binding.syntax.name.position, s.ir.values[binding.value].type, explicit_type) do return false
 	}
 
 	if !is_const_value(s, binding.value) {
@@ -765,6 +772,9 @@ analyze_expr :: proc(
 			Ir_Index(node.b),
 		)
 
+	case .Slice:
+		return analyze_slice(s, result_type, node, position)
+
 	case:
 		sema_error(position, "unhandled expression: %v", node.tag)
 
@@ -891,9 +901,6 @@ analyze_string :: proc(
 			append_value(s, string_type, .String, Ir_Index(index), Ir_Index(count)),
 			0,
 		)
-	} else if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, string_type, result_type_id) {
-		return IR_INVALID
 	} else {
 		return append_value(s, string_type, .String, Ir_Index(index), Ir_Index(count))
 	}
@@ -920,7 +927,7 @@ analyze_int :: proc(
 	} else if !is_int_type(result_type) {
 		sema_error(
 			position,
-			"did not expect an integer, expected '%s' value",
+			"did not expect an integer, expected '%s'",
 			type_to_string_temp(s, result_type_id),
 		)
 
@@ -953,7 +960,7 @@ analyze_float :: proc(
 	} else if !is_float_type(result_type) {
 		sema_error(
 			position,
-			"did not expect a float, expected '%s' value",
+			"did not expect a float, expected '%s'",
 			type_to_string_temp(s, result_type_id),
 		)
 
@@ -973,9 +980,18 @@ analyze_bool :: proc(
 ) -> Ir_Index {
 	bool_type := intern_type(s, .Bool, 0, 0)
 
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, bool_type, result_type_id) do return IR_INVALID
-
 	return append_value(s, bool_type, .Bool, Ir_Index(value), 0)
+}
+
+analyze_slice :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+) -> Ir_Index {
+	sema_error(position, "todo: implement slicing")
+
+	return IR_INVALID
 }
 
 analyze_null :: proc(s: ^Sema, result_type_id: Ir_Index, position: Position) -> Ir_Index {
@@ -1010,11 +1026,14 @@ analyze_bool_not :: proc(
 ) -> Ir_Index {
 	bool_type := intern_type(s, .Bool, 0, 0)
 
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, bool_type, result_type_id) do return IR_INVALID
-
 	value := analyze_expr(s, bool_type, node.b)
 
 	if value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[value].type != bool_type {
+		sema_error(position, "expected a boolean, got '%s'", type_to_string_temp(s, s.ir.values[value].type))
+		return IR_INVALID
+	}
 
 	return append_value(s, bool_type, .Bool_Not, value, 0)
 }
@@ -1025,19 +1044,27 @@ analyze_bit_not :: proc(
 	node: Ast_Node,
 	position: Position,
 ) -> Ir_Index {
-	if result_type_id != IR_INVALID && !is_int_type(s.ir.types[result_type_id]) {
-		sema_error(
-			position,
-			"did not expect an integer, expected '%s' value",
-			type_to_string_temp(s, result_type_id),
-		)
+	if result_type_id != IR_INVALID {
+		result_type := s.ir.types[result_type_id]
 
-		return IR_INVALID
+		if !is_int_type(result_type) {
+			sema_error(
+				position,
+				"did not expect an integer, expected '%s'",
+				type_to_string_temp(s, result_type_id),
+			)
+
+			return IR_INVALID
+		}
 	}
 
 	value := analyze_expr(s, result_type_id, node.b)
 
 	if value == IR_INVALID do return IR_INVALID
+
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, s.ir.values[value].type, result_type_id) {
+		return IR_INVALID
+	}
 
 	value_type_id := s.ir.values[value].type
 
@@ -1052,7 +1079,7 @@ analyze_bit_not :: proc(
 	if !is_int_type(value_type) {
 		sema_error(
 			position,
-			"expected an integer value, but got '%s' value",
+			"expected an integer, got '%s'",
 			type_to_string_temp(s, value_type_id),
 		)
 
@@ -1074,7 +1101,7 @@ analyze_negate :: proc(
 		if !is_int_type(result_type) && !is_float_type(result_type) {
 			sema_error(
 				position,
-				"did not expect a number, expected '%s' value",
+				"did not expect a number, expected '%s'",
 				type_to_string_temp(s, result_type_id),
 			)
 
@@ -1086,6 +1113,10 @@ analyze_negate :: proc(
 
 	if value_id == IR_INVALID do return IR_INVALID
 
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, s.ir.values[value_id].type, result_type_id) {
+		return IR_INVALID
+	}
+
 	value_type_id := s.ir.values[value_id].type
 
 	value_type := s.ir.types[value_type_id]
@@ -1093,7 +1124,7 @@ analyze_negate :: proc(
 	if !is_int_type(value_type) && !is_float_type(value_type) {
 		sema_error(
 			position,
-			"expected a number value, but got '%s' value",
+			"expected a number, got '%s'",
 			type_to_string_temp(s, value_type_id),
 		)
 
@@ -1125,11 +1156,6 @@ analyze_reference :: proc(
 		pointer_value_id := target_value.a
 
 		pointer_value := s.ir.values[pointer_value_id]
-
-		if result_type_id != IR_INVALID &&
-		   !check_type_compatibility(s, position, pointer_value.type, result_type_id) {
-			return IR_INVALID
-		}
 
 		return pointer_value_id
 	} else {
@@ -1321,7 +1347,7 @@ analyze_arithmetic_operation :: proc(
 		if !is_int_type(result_type) && !is_float_type(result_type) {
 			sema_error(
 				position,
-				"did not expect a number, expected '%s' value",
+				"did not expect a number, expected '%s'",
 				type_to_string_temp(s, result_type_id),
 			)
 
@@ -1338,13 +1364,16 @@ analyze_arithmetic_operation :: proc(
 
 	if !ok do return IR_INVALID
 
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, lhs_type_id, result_type_id) do return IR_INVALID
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, rhs_type_id, result_type_id) do return IR_INVALID
+
 	lhs_type := s.ir.types[lhs_type_id]
 	rhs_type := s.ir.types[rhs_type_id]
 
 	if !is_int_type(lhs_type) && !is_float_type(lhs_type) {
 		sema_error(
 			position,
-			"expected a number value, but got '%s' value",
+			"expected a number, got '%s'",
 			type_to_string_temp(s, lhs_type_id),
 		)
 
@@ -1354,7 +1383,7 @@ analyze_arithmetic_operation :: proc(
 	if !is_int_type(rhs_type) && !is_float_type(rhs_type) {
 		sema_error(
 			position,
-			"expected a number value, but got '%s' value",
+			"expected a number, got '%s'",
 			type_to_string_temp(s, rhs_type_id),
 		)
 
@@ -1383,7 +1412,7 @@ analyze_bitwise_operation :: proc(
 		if !is_int_type(result_type) {
 			sema_error(
 				position,
-				"did not expect an integer, expected '%s' value",
+				"did not expect an integer, expected '%s'",
 				type_to_string_temp(s, result_type_id),
 			)
 
@@ -1400,13 +1429,16 @@ analyze_bitwise_operation :: proc(
 
 	if !ok do return IR_INVALID
 
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, lhs_type_id, result_type_id) do return IR_INVALID
+	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, rhs_type_id, result_type_id) do return IR_INVALID
+
 	lhs_type := s.ir.types[lhs_type_id]
 	rhs_type := s.ir.types[rhs_type_id]
 
 	if !is_int_type(lhs_type) {
 		sema_error(
 			position,
-			"expected an integer value, but got '%s' value",
+			"expected an integer, got '%s'",
 			type_to_string_temp(s, lhs_type_id),
 		)
 
@@ -1416,7 +1448,7 @@ analyze_bitwise_operation :: proc(
 	if !is_int_type(rhs_type) {
 		sema_error(
 			position,
-			"expected an integer value, but got '%s' value",
+			"expected an integer, got '%s'",
 			type_to_string_temp(s, rhs_type_id),
 		)
 
@@ -1440,7 +1472,7 @@ analyze_equality_operation :: proc(
 		if result_type.tag != .Bool {
 			sema_error(
 				position,
-				"did not expect a boolean, expected '%s' value",
+				"did not expect a boolean, expected '%s'",
 				type_to_string_temp(s, result_type_id),
 			)
 
@@ -1518,7 +1550,7 @@ analyze_ordering_operation :: proc(
 		if result_type.tag != .Bool {
 			sema_error(
 				position,
-				"did not expect a boolean, expected '%s' value",
+				"did not expect a boolean, expected '%s'",
 				type_to_string_temp(s, result_type_id),
 			)
 
@@ -1543,7 +1575,7 @@ analyze_ordering_operation :: proc(
 	if !is_int_type(lhs_type) && !is_float_type(lhs_type) {
 		sema_error(
 			position,
-			"expected a number value, but got '%s' value",
+			"expected a number, got '%s'",
 			type_to_string_temp(s, lhs_type_id),
 		)
 
@@ -1553,7 +1585,7 @@ analyze_ordering_operation :: proc(
 	if !is_int_type(rhs_type) && !is_float_type(rhs_type) {
 		sema_error(
 			position,
-			"expected a number value, but got '%s' value",
+			"expected a number, got '%s'",
 			type_to_string_temp(s, rhs_type_id),
 		)
 
@@ -1573,11 +1605,6 @@ analyze_primitive_type :: proc(
 ) -> Ir_Index {
 	type_meta := intern_type(s, .Type, 0, 0)
 
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, type_meta, result_type_id) {
-		return IR_INVALID
-	}
-
 	return append_value(s, type_meta, .Type, intern_type(s, tag, a, b), 0)
 }
 
@@ -1590,14 +1617,14 @@ analyze_pointer_type :: proc(
 ) -> Ir_Index {
 	type_meta := intern_type(s, .Type, 0, 0)
 
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, type_meta, result_type_id) {
-		return IR_INVALID
-	}
-
 	child_type_value := analyze_expr(s, type_meta, node.a)
 
 	if child_type_value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[child_type_value].type != type_meta {
+		sema_error(position, "expected a type, got '%s'", type_to_string_temp(s, s.ir.values[child_type_value].type))
+		return IR_INVALID
+	}
 
 	assert(s.ir.values[child_type_value].tag == .Type)
 
@@ -1614,16 +1641,16 @@ analyze_array_type :: proc(
 ) -> Ir_Index {
 	type_meta := intern_type(s, .Type, 0, 0)
 
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, type_meta, result_type_id) {
-		return IR_INVALID
-	}
-
 	u32_type_id := intern_type(s, .Unsigned_Int, 32, 0)
 
 	length_value := analyze_expr(s, u32_type_id, node.b)
 
 	if length_value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[length_value].type != u32_type_id {
+		sema_error(position, "expected a 'u32' for the length, got '%s'", type_to_string_temp(s, s.ir.values[length_value].type))
+		return IR_INVALID
+	}
 
 	assert(s.ir.values[length_value].tag == .Int)
 
@@ -1632,6 +1659,11 @@ analyze_array_type :: proc(
 	child_type_value := analyze_expr(s, type_meta, node.a)
 
 	if child_type_value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[child_type_value].type != type_meta {
+		sema_error(position, "expected a type, got '%s'", type_to_string_temp(s, s.ir.values[child_type_value].type))
+		return IR_INVALID
+	}
 
 	assert(s.ir.values[child_type_value].tag == .Type)
 
@@ -1653,11 +1685,6 @@ analyze_function_type :: proc(
 	position: Position,
 ) -> Ir_Index {
 	type_meta := intern_type(s, .Type, 0, 0)
-
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(s, position, type_meta, result_type_id) {
-		return IR_INVALID
-	}
 
 	parameters_node := s.ast.nodes[node.a]
 
@@ -1698,6 +1725,11 @@ analyze_function_type :: proc(
 
 			if parameter_type_value == IR_INVALID do return IR_INVALID
 
+			if s.ir.values[parameter_type_value].type != type_meta {
+				sema_error(parameter_name_position, "expected a type, got '%s'", type_to_string_temp(s, s.ir.values[parameter_type_value].type))
+				return IR_INVALID
+			}
+
 			append(&parameter_types, unchecked_value_as_type(s, parameter_type_value))
 		}
 	} else {
@@ -1722,6 +1754,11 @@ analyze_function_type :: proc(
 	return_type_value := analyze_expr(s, type_meta, node.b)
 
 	if return_type_value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[return_type_value].type != type_meta {
+		sema_error(position, "expected a type, got '%s'", type_to_string_temp(s, s.ir.values[return_type_value].type))
+		return IR_INVALID
+	}
 
 	function_type := intern_type(
 		s,
@@ -1846,11 +1883,6 @@ analyze_subscript :: proc(
 	} else if target_value_type.tag == .Slice {
 		child_type_id := target_value_type.a
 
-		if result_type_id != IR_INVALID &&
-		   !check_type_compatibility(s, position, child_type_id, result_type_id) {
-			return IR_INVALID
-		}
-
 		slice_ptr := append_value(
 			s,
 			intern_type(s, .Multi_Pointer, child_type_id, 0),
@@ -1870,11 +1902,6 @@ analyze_subscript :: proc(
 		return append_value(s, child_type_id, .Load, element_ptr, 0)
 	} else if target_value_type.tag == .Multi_Pointer {
 		child_type_id := target_value_type.a
-
-		if result_type_id != IR_INVALID &&
-		   !check_type_compatibility(s, position, child_type_id, result_type_id) {
-			return IR_INVALID
-		}
 
 		element_ptr := append_value(
 			s,
@@ -2083,6 +2110,11 @@ perform_implicit_polymorphism :: proc(
 		len_value_id := analyze_expr(s, u32_type_id, type_node.b)
 		if len_value_id == IR_INVALID do return false
 
+		if s.ir.values[len_value_id].type != u32_type_id {
+			sema_error(position, "expected a 'u32' for the length, got '%s'", type_to_string_temp(s, s.ir.values[len_value_id].type))
+			return false
+		}
+
 		len_value := s.ir.values[len_value_id]
 		if len_value.tag != .Int do return true
 
@@ -2208,7 +2240,7 @@ analyze_call :: proc(
 		if call_arguments_count != u32(function_parameters_count) {
 			sema_error(
 				position,
-				"expected '%v' argument(s), but got '%v'",
+				"expected '%v' argument(s), got '%v'",
 				function_parameters_count,
 				call_arguments_count,
 			)
@@ -2310,19 +2342,23 @@ analyze_call :: proc(
 
 	for i in 0 ..< call_arguments_count {
 		callee_parameter_type := s.ir.extra[callee_parameters_base + Ir_Index(i)]
-		call_argument_id := s.ast.extra[call_arguments_base + Ast_Index(i)]
+		call_argument_node := s.ast.extra[call_arguments_base + Ast_Index(i)]
 
-		call_argument := analyze_expr(s, callee_parameter_type, call_argument_id)
+		call_argument_id := analyze_expr(s, callee_parameter_type, call_argument_node)
 
-		if call_argument == IR_INVALID do return IR_INVALID
+		if call_argument_id == IR_INVALID do return IR_INVALID
 
-		append(&call_arguments, call_argument)
+		call_argument := s.ir.values[call_argument_id]
+
+		if !check_type_compatibility(s, position, call_argument.type, callee_parameter_type) do return IR_INVALID
+
+		append(&call_arguments, call_argument_id)
 	}
 
 	if callee_parameters_count != call_arguments_count {
 		sema_error(
 			position,
-			"expected '%v' argument(s), but got '%v'",
+			"expected '%v' argument(s), got '%v'",
 			callee_parameters_count,
 			call_arguments_count,
 		)
@@ -2361,16 +2397,6 @@ analyze_foreign_function :: proc(
 	function_type_id := unchecked_value_as_type(s, function_type_value)
 
 	function_type := s.ir.types[function_type_id]
-
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(
-			   s,
-			   position,
-			   intern_type(s, .Single_Pointer, function_type_id, 0),
-			   result_type_id,
-		   ) {
-		return IR_INVALID
-	}
 
 	function_id := Ir_Index(len(s.ir.foreign_functions))
 
@@ -2423,16 +2449,6 @@ analyze_function :: proc(
 	function_type_id := unchecked_value_as_type(s, function_type_value)
 
 	function_type := s.ir.types[function_type_id]
-
-	if result_type_id != IR_INVALID &&
-	   !check_type_compatibility(
-			   s,
-			   position,
-			   intern_type(s, .Single_Pointer, function_type_id, 0),
-			   result_type_id,
-		   ) {
-		return IR_INVALID
-	}
 
 	name := Token {
 		tag      = .Identifier,
@@ -2657,11 +2673,17 @@ analyze_local_binding :: proc(
 
 	if explicit_type_node_id != AST_INVALID {
 		type_meta := intern_type(s, .Type, 0, 0)
-		type_value := analyze_expr(s, type_meta, explicit_type_node_id)
+		type_value_id := analyze_expr(s, type_meta, explicit_type_node_id)
 
-		if type_value == IR_INVALID do return false
+		if type_value_id == IR_INVALID do return false
 
-		explicit_type = unchecked_value_as_type(s, type_value)
+		type_value := s.ir.values[type_value_id]
+
+		if type_value.type != type_meta {
+			sema_error(position, "expected a type, got '%s'", type_to_string_temp(s, type_value.type))
+		}
+
+		explicit_type = unchecked_value_as_type(s, type_value_id)
 	}
 
 	initializer_node_id := node.b
@@ -2674,6 +2696,8 @@ analyze_local_binding :: proc(
 		initializer = analyze_expr(s, explicit_type, initializer_node_id, name_for_initializer)
 
 		if initializer == IR_INVALID do return false
+
+		if !check_type_compatibility(s, position, s.ir.values[initializer].type, explicit_type) do return false
 	} else {
 		assert(explicit_type != IR_INVALID)
 
@@ -2761,7 +2785,7 @@ analyze_return :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 		if s.ir.values[return_value].type != return_type_id {
 			sema_error(
 				position,
-				"function of type '%s' should return a value of type '%s', but got a value of type '%s'",
+				"function of type '%s' should return a value of type '%s', got a value of type '%s'",
 				type_to_string_temp(s, function.type),
 				type_to_string_temp(s, return_type_id),
 				type_to_string_temp(s, s.ir.values[return_value].type),
@@ -2787,6 +2811,8 @@ analyze_assign :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 		stored_value_id := analyze_expr(s, target_value.type, node.b)
 
 		if stored_value_id == IR_INVALID do return false
+
+		if !check_type_compatibility(s, position, s.ir.values[stored_value_id].type, target_value.type) do return false
 
 		append_instruction(s, .Store, target_value.a, stored_value_id)
 
@@ -2819,9 +2845,16 @@ pop_last_branch :: proc(s: ^Sema) {
 }
 
 analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
-	condition := analyze_expr(s, intern_type(s, .Bool, 0, 0), node.a)
+	bool_type := intern_type(s, .Bool, 0, 0)
+
+	condition := analyze_expr(s, bool_type, node.a)
 
 	if condition == IR_INVALID do return false
+
+	if s.ir.values[condition].type != bool_type {
+		sema_error(position, "expected a boolean, got '%s'", type_to_string_temp(s, s.ir.values[condition].type))
+		return false
+	}
 
 	true_case := s.ast.extra[node.b]
 	false_case := s.ast.extra[node.b + 1]
@@ -2926,9 +2959,16 @@ analyze_while_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool
 
 	s.block = header_block_id
 
-	condition := analyze_expr(s, intern_type(s, .Bool, 0, 0), node.a)
+	bool_type := intern_type(s, .Bool, 0, 0)
+
+	condition := analyze_expr(s, bool_type, node.a)
 
 	if condition == IR_INVALID do return false
+
+	if s.ir.values[condition].type != bool_type {
+		sema_error(position, "expected a boolean, got '%s'", type_to_string_temp(s, s.ir.values[condition].type))
+		return false
+	}
 
 	pair_index := len(s.ir.extra)
 
@@ -3016,6 +3056,11 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 		condition_expr == AST_INVALID ? append_value(s, bool_type, .Bool, 1, 0) : analyze_expr(s, bool_type, condition_expr)
 
 	if condition == IR_INVALID do return false
+
+	if s.ir.values[condition].type != bool_type {
+		sema_error(position, "expected a boolean, got '%s'", type_to_string_temp(s, s.ir.values[condition].type))
+		return false
+	}
 
 	pair_index := len(s.ir.extra)
 

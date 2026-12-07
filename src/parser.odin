@@ -618,6 +618,25 @@ parse_binary_op :: proc(p: ^Parser, a: Ast_Index, tag: Ast_Node_Tag) -> Ast_Inde
 parse_subscript :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {
 	token := advance_token(p)
 
+	if allow_token(p, .Double_Dot) {
+		start := AST_INVALID
+		end := AST_INVALID
+
+		if !peek_token(p, .Bracket_Close) {
+			end = parse_expr(p, .Lowest)
+
+			if end == AST_INVALID do return AST_INVALID
+		}
+
+		if _, ok := expect_token(p, .Bracket_Close); !ok do return AST_INVALID
+
+		pair_index := Ast_Index(len(p.ast.extra))
+
+		append(&p.ast.extra, start, end)
+
+		return append_node(p, .Slice, target, pair_index, token.position)
+	}
+
 	first_index := parse_expr(p, .Lowest)
 
 	if first_index == AST_INVALID do return AST_INVALID
@@ -630,6 +649,27 @@ parse_subscript :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {
 		if index == AST_INVALID do return AST_INVALID
 
 		append(&more_indices, index)
+	}
+
+	if len(more_indices) == 0 {
+		if allow_token(p, .Double_Dot) {
+			start := first_index
+			end := AST_INVALID
+
+			if !peek_token(p, .Bracket_Close) {
+				end = parse_expr(p, .Lowest)
+
+				if end == AST_INVALID do return AST_INVALID
+			}
+
+			if _, ok := expect_token(p, .Bracket_Close); !ok do return AST_INVALID
+
+			pair_index := Ast_Index(len(p.ast.extra))
+
+			append(&p.ast.extra, start, end)
+
+			return append_node(p, .Slice, target, pair_index, token.position)
+		}
 	}
 
 	if _, ok := expect_token(p, .Bracket_Close); !ok do return AST_INVALID

@@ -13,6 +13,8 @@ Ast_Node_Tag :: enum {
 	Int,
 	// a is the upper bits and b is the lower bits
 	Float,
+	// a is an index into the target (either an array or a slice or a multi-pointer) and b is an index into a pair of start and end, either can be AST_INVALID (also both can be)
+	Slice,
 	// a is the bit width
 	Unsigned_Int_Type,
 	Signed_Int_Type,
