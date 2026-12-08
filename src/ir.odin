@@ -18,6 +18,11 @@ Ir_Type_Tag :: enum {
 	// a is the child type, b is the amount of elements
 	Array,
 
+	// a is an index into ir.names for the name of the struct (which might be IR_INVALID for unnamed structs)
+	// b is an index into the pair (fields base, fields count)
+	// 	 each field has a name index (into ir.names) and a type index (into ir.types)
+	Struct,
+
 	// a is the bit width in these
 	Unsigned_Int,
 	Signed_Int,
@@ -103,6 +108,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to value which is the base pointer, and b is an index to the value which is the offset
 	Get_Element_Ptr,
 
+	// a is an index to value which is the struct, and b is the offset (use Get_Element_Ptr if you have a pointer to the struct instead)
+	Get_Struct_Field,
+
 	// a is an index to the slice value
 	Get_Slice_Ptr,
 	Get_Slice_Len,
@@ -180,6 +188,7 @@ Ir :: struct {
 	foreign_functions: [dynamic]Ir_Foreign_Function,
 	globals:           [dynamic]Ir_Global,
 	strings:           [dynamic]byte,
+	names:           [dynamic]string,
 }
 
 is_untyped_type :: proc(type: Ir_Type) -> bool {

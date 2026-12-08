@@ -498,6 +498,9 @@ parse_unary_expr :: proc(p: ^Parser) -> Ast_Index {
 	case .Void:
 		return append_node(p, .Void_Type, 0, 0, advance_token(p).position)
 
+	case .Struct:
+		return parse_struct_type(p)
+
 	case .Int:
 		return parse_int(p)
 
@@ -643,6 +646,8 @@ parse_subscript :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {
 
 	more_indices := make([dynamic]Ast_Index)
 
+	defer delete(more_indices)
+
 	for allow_token(p, .Comma) {
 		index := parse_expr(p, .Lowest)
 
@@ -774,6 +779,54 @@ parse_identifier :: proc(p: ^Parser) -> Ast_Index {
 		Ast_Index(len(p.ast.strings) - string_offset),
 		token.position,
 	)
+}
+
+parse_struct_type :: proc(p: ^Parser) -> Ast_Index {
+	token := advance_token(p)
+
+	if _, ok := expect_token(p, .Brace_Open); !ok do return AST_INVALID
+
+	fields := make([dynamic]Ast_Index)
+
+	defer delete(fields)
+
+	fields_count: Ast_Index = 0
+
+	for !allow_token(p, .Brace_Close) {
+		if !peek_token(p, .Identifier) {
+			syntax_error(
+				p.current_token.position,
+				"expected an identifier for a field name but got %v",
+				token_tag_string[p.current_token.tag],
+			)
+
+			return AST_INVALID
+		}
+
+		name := parse_identifier(p)
+
+		if _, ok := expect_token(p, .Colon); !ok do return AST_INVALID
+
+		type := parse_expr(p, .Lowest)
+
+		if type == AST_INVALID do return AST_INVALID
+
+		append(&fields, name, type)
+
+		fields_count += 1
+
+		if !allow_token(p, .Comma) {
+			if _, ok := expect_token(p, .Brace_Close); !ok do return AST_INVALID
+
+			break
+		}
+	}
+
+	fields_base := Ast_Index(len(p.ast.extra))
+
+	append(&p.ast.extra, ..fields[:])
+
+	return append_node(p, .Struct_Type, fields_base, fields_count, token.position)
 }
 
 parse_int :: proc(p: ^Parser) -> Ast_Index {
@@ -986,17 +1039,20 @@ parse_function :: proc(p: ^Parser) -> Ast_Index {
 			function := append_node(p, .Function, type, block, token.position)
 
 			if generic_parameters != AST_INVALID {
-				return append_node(p, .Generic_Function, function, generic_parameters, token.position)
+				return append_node(
+					p,
+					.Generic_Function,
+					function,
+					generic_parameters,
+					token.position,
+				)
 			} else {
 				return function
 			}
 		}
 	} else {
 		if generic_parameters != AST_INVALID {
-			syntax_error(
-				p.current_token.position,
-				"generic functions must have a body",
-			)
+			syntax_error(p.current_token.position, "generic functions must have a body")
 
 			return AST_INVALID
 		}
@@ -1065,7 +1121,7 @@ parse_function_type :: proc(p: ^Parser) -> Ast_Index {
 
 	named := false
 
-	parameters_count := u32(0)
+	parameters_count: Ast_Index = 0
 
 	for !allow_token(p, .Paren_Close) {
 		if named {
@@ -1132,15 +1188,15 @@ parse_function_type :: proc(p: ^Parser) -> Ast_Index {
 		parameters_count += 1
 	}
 
-	parameters_index := len(p.ast.extra)
+	parameters_index := Ast_Index(len(p.ast.extra))
 
 	append(&p.ast.extra, ..parameters[:])
 
 	parameters_node := append_node(
 		p,
 		named ? .Function_Named_Parameters : .Function_Unnamed_Parameters,
-		Ast_Index(parameters_index),
-		Ast_Index(parameters_count),
+		parameters_index,
+		parameters_count,
 		paren_open.position,
 	)
 

@@ -135,6 +135,30 @@ type_to_string :: proc(s: ^Sema, type_id: Ir_Index, builder: ^strings.Builder) {
 		strings.write_string(builder, "[*]")
 		type_to_string(s, type.a, builder)
 
+	case .Struct:
+		if type.a != IR_INVALID {
+			fmt.sbprintf(builder, "<struct '%s'>", s.ir.names[type.a])
+		} else {
+			strings.write_string(builder, "struct {")
+
+			fields_base := s.ir.extra[type.b]
+			fields_count := s.ir.extra[type.b + 1]
+
+			for i in 0 ..< fields_count {
+				name := s.ir.names[s.ir.extra[fields_base + 0 + i * 2]]
+				type := s.ir.extra[fields_base + 1 + i * 2]
+
+				fmt.sbprintf(builder, "%v : ", name)
+				type_to_string(s, type, builder)
+
+				if fields_count > 0 && i != fields_count - 1 {
+					fmt.sbprint(builder, ", ")
+				}
+			}
+
+			strings.write_string(builder, "}")
+		}
+
 	case .Slice:
 		strings.write_string(builder, "[]")
 		type_to_string(s, type.a, builder)
@@ -178,6 +202,9 @@ intern_type :: proc(s: ^Sema, tag: Ir_Type_Tag, a: Ir_Index, b: Ir_Index) -> Ir_
 
 	retry: for other, index in s.ir.types {
 		if type.tag != other.tag do continue retry
+
+		// all structs are unique
+		if type.tag == .Struct do continue retry
 
 		if type.tag == .Function {
 			return_type := type.b
@@ -315,7 +342,7 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 
 		return is_const_value(s, value.a) && is_const_value(s, start) && is_const_value(s, end)
 
-	case .Global, .Alloca, .Call, .Parameter, .Get_Element_Ptr, .Load:
+	case .Global, .Alloca, .Call, .Parameter, .Get_Element_Ptr, .Get_Struct_Field, .Load:
 		return false
 	}
 
@@ -754,6 +781,9 @@ analyze_expr :: proc(
 
 	case .Array_Type:
 		return analyze_array_type(s, result_type, node, position)
+
+	case .Struct_Type:
+		return analyze_struct_type(s, result_type, node, position, name)
 
 	case .Subscript:
 		return analyze_subscript(s, result_type, node, position)
@@ -1641,7 +1671,7 @@ analyze_equality_operation :: proc(
 		     .Multi_Pointer:
 			return true
 
-		case .Slice, .Array, .Type, .Function, .Void:
+		case .Struct, .Slice, .Array, .Type, .Function, .Void:
 			return false
 
 		case:
@@ -1817,6 +1847,74 @@ analyze_array_type :: proc(
 	)
 }
 
+analyze_struct_type :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+	name: Maybe(string),
+) -> Ir_Index {
+	type_meta := intern_type(s, .Type, 0, 0)
+
+	name_id := IR_INVALID
+
+	if name != nil {
+		name_id = Ir_Index(len(s.ir.names))
+
+		append(&s.ir.names, name.(string))
+	}
+
+	fields := make([dynamic]Ir_Index)
+
+	defer delete(fields)
+
+	ast_fields_base := node.a
+	ast_fields_count := node.b
+
+	for i in 0 ..< ast_fields_count {
+		ast_field_name := s.ast.nodes[s.ast.extra[ast_fields_base + i * 2]]
+		ast_field_type := s.ast.extra[ast_fields_base + 1 + i * 2]
+		ast_field_type_position := s.ast.positions[ast_field_type]
+
+		field_name := string(s.ast.strings[ast_field_name.a:][:ast_field_name.b])
+		field_name_id := len(s.ir.names)
+
+		append(&s.ir.names, field_name)
+
+		field_type_value := analyze_expr(s, type_meta, ast_field_type)
+
+		if field_type_value == IR_INVALID do return IR_INVALID
+
+		if s.ir.values[field_type_value].type != type_meta {
+			sema_error(
+				ast_field_type_position,
+				"expected a type, got '%s'",
+				type_to_string_temp(s, s.ir.values[field_type_value].type),
+			)
+
+			return IR_INVALID
+		}
+
+		field_type := s.ir.values[field_type_value].a
+
+		append(&fields, Ir_Index(field_name_id), field_type)
+	}
+
+	fields_base := Ir_Index(len(s.ir.extra))
+
+	append(&s.ir.extra, ..fields[:])
+
+	b := Ir_Index(len(s.ir.extra))
+
+	append(&s.ir.extra, fields_base, Ir_Index(ast_fields_count))
+
+	i := Ir_Index(len(s.ir.types))
+
+	append(&s.ir.types, Ir_Type{tag = .Struct, a = name_id, b = b})
+
+	return append_value(s, type_meta, .Type, i, 0)
+}
+
 analyze_function_type :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -1836,6 +1934,7 @@ analyze_function_type :: proc(
 
 	if parameters_node.tag == .Function_Named_Parameters {
 		seen := make(map[string]Position)
+
 		defer delete(seen)
 
 		for i in 0 ..< parameter_nodes_count {
@@ -1941,6 +2040,8 @@ perform_explicit_polymorphism :: proc(
 	}
 
 	generic_parameters_map := make(map[string]Ir_Index)
+
+	defer delete(generic_parameters_map)
 
 	for i in 0 ..< generic_parameters_count {
 		generic_parameter_node_id := s.ast.extra[generic_parameters_base + i]
@@ -2100,6 +2201,8 @@ analyze_multi_subscript :: proc(
 
 	types := make([dynamic]Ir_Index)
 
+	defer delete(types)
+
 	for i in indices {
 		index_value_id := analyze_expr(s, IR_INVALID, i)
 
@@ -2123,6 +2226,46 @@ analyze_multi_subscript :: proc(
 	return perform_explicit_polymorphism(s, position, target_value, types[:])
 }
 
+find_element :: proc(
+	s: ^Sema,
+	target_value_type_id: Ir_Index,
+	field: string,
+	position: Position,
+) -> (
+	element_index: Ir_Index,
+	element_type: Ir_Index,
+) {
+	target_value_type := s.ir.types[target_value_type_id]
+
+	fields_base := s.ir.extra[target_value_type.b]
+	fields_count := s.ir.extra[target_value_type.b + 1]
+
+	for i in 0 ..< fields_count {
+		name_id := s.ir.extra[fields_base + i * 2]
+		name := s.ir.names[name_id]
+
+		type := s.ir.extra[fields_base + 1 + i * 2]
+
+		if field == name {
+			element_index = i
+			element_type = type
+
+			break
+		}
+	}
+
+	if element_index == IR_INVALID {
+		sema_error(
+			position,
+			"'%s' is not a field in %s",
+			field,
+			type_to_string_temp(s, target_value_type_id),
+		)
+	}
+
+	return
+}
+
 analyze_field_access :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -2133,8 +2276,8 @@ analyze_field_access :: proc(
 	if target_value_id == IR_INVALID do return IR_INVALID
 
 	target_value := s.ir.values[target_value_id]
-	target_value_type_id := target_value.type
-	target_value_type := s.ir.types[target_value_type_id]
+	target_type_id := target_value.type
+	target_type := s.ir.types[target_type_id]
 
 	identifier := s.ast.nodes[node.b]
 
@@ -2142,7 +2285,29 @@ analyze_field_access :: proc(
 
 	field := string(s.ast.strings[identifier.a:][:identifier.b])
 
-	if target_value_type.tag == .Slice {
+	if target_type.tag == .Single_Pointer {
+		child_type_id := target_type.a
+		child_type := s.ir.types[child_type_id]
+
+		if child_type.tag == .Struct {
+			return analyze_struct_field_access(s, position, target_value_id, child_type_id, field)
+		} else if child_type.tag == .Slice {
+			target_value_id = append_value(s, child_type_id, .Load, target_value_id, 0)
+			target_type_id = child_type_id
+			target_type = child_type
+		} else {
+			sema_error(
+				position,
+				"%s doesn't support field accessing",
+				type_to_string_temp(s, target_type_id),
+			)
+			return IR_INVALID
+		}
+	} else if target_value.tag == .Load && target_type.tag == .Struct {
+		return analyze_struct_field_access(s, position, target_value.a, target_type_id, field)
+	}
+
+	if target_type.tag == .Slice {
 		switch field {
 		case "len":
 			return append_value(
@@ -2152,35 +2317,58 @@ analyze_field_access :: proc(
 				target_value_id,
 				0,
 			)
-
 		case "ptr":
 			return append_value(
 				s,
-				intern_type(s, .Multi_Pointer, target_value_type.a, 0),
+				intern_type(s, .Multi_Pointer, target_type.a, 0),
 				.Get_Slice_Ptr,
 				target_value_id,
 				0,
 			)
-
 		case:
 			sema_error(
 				position,
 				"%s has only two fields: len and ptr",
-				type_to_string_temp(s, target_value_type_id),
+				type_to_string_temp(s, target_type_id),
 			)
-
 			return IR_INVALID
 		}
-
+	} else if target_type.tag == .Struct {
+		element_index, element_type := find_element(s, target_type_id, field, position)
+		if element_index == IR_INVALID do return IR_INVALID
+		return append_value(s, element_type, .Get_Struct_Field, target_value_id, element_index)
 	} else {
 		sema_error(
 			position,
 			"%s doesn't support field accessing",
-			type_to_string_temp(s, target_value_type_id),
+			type_to_string_temp(s, target_type_id),
 		)
-
 		return IR_INVALID
 	}
+}
+
+analyze_struct_field_access :: proc(
+	s: ^Sema,
+	position: Position,
+	struct_pointer_id: Ir_Index,
+	struct_type_id: Ir_Index,
+	field: string,
+) -> Ir_Index {
+	element_index, element_type := find_element(s, struct_type_id, field, position)
+	if element_index == IR_INVALID do return IR_INVALID
+
+	index_type := intern_type(s, .Unsigned_Int, 64, 0)
+	index_value := append_int_value(s, index_type, u64(element_index))
+	field_pointer_type := intern_type(s, .Single_Pointer, element_type, 0)
+	field_pointer := append_value(
+		s,
+		field_pointer_type,
+		.Get_Element_Ptr,
+		struct_pointer_id,
+		index_value,
+	)
+
+	return append_value(s, element_type, .Load, field_pointer, 0)
 }
 
 perform_implicit_polymorphism :: proc(
@@ -2359,6 +2547,8 @@ analyze_call :: proc(
 
 	call_arguments := make([dynamic]Ir_Index)
 
+	defer delete(call_arguments)
+
 	if callee_value.tag == .Type {
 		if call_arguments_count == 0 {
 			sema_error(position, "type casting requires an argument, but nothing was provided")
@@ -2408,7 +2598,7 @@ analyze_call :: proc(
 					s.ir.types[type_id].tag == .Multi_Pointer ||
 					s.ir.types[type_id].tag == .Bool
 
-			case .Function, .Slice, .Array, .Type, .Void:
+			case .Struct, .Function, .Slice, .Array, .Type, .Void:
 				cannot_cast = true
 
 			// Should never happen
@@ -2442,7 +2632,7 @@ analyze_call :: proc(
 					s.ir.types[type_id].tag == .Multi_Pointer ||
 					s.ir.types[type_id].tag == .Bool
 
-			case .Function, .Slice, .Array, .Type, .Void:
+			case .Struct, .Function, .Slice, .Array, .Type, .Void:
 				cannot_cast = true
 
 			// Should never happen
@@ -3074,11 +3264,11 @@ analyze_assign :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 
 	target_value := s.ir.values[target_value_id]
 
+	stored_value_id := analyze_expr(s, target_value.type, node.b)
+
+	if stored_value_id == IR_INVALID do return false
+
 	if target_value.tag == .Load {
-		stored_value_id := analyze_expr(s, target_value.type, node.b)
-
-		if stored_value_id == IR_INVALID do return false
-
 		if !check_type_compatibility(s, position, s.ir.values[stored_value_id].type, target_value.type) do return false
 
 		append_instruction(s, .Store, target_value.a, stored_value_id)

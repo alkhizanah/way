@@ -24,6 +24,8 @@ Ast_Node_Tag :: enum {
 	Slice_Type,
 	// a is the child type index and b is the length value index
 	Array_Type,
+	// a is the base for fields (pairs of name and type) and b is the amount of fields
+	Struct_Type,
 	// the following are left as an exercise to the reader (they are unary operations, a is unused)
 	Negate,
 	Bool_Not,

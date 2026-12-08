@@ -61,7 +61,11 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 	llvm.PassBuilderOptionsSetLoopVectorization(pbo, 1)
 	llvm.PassBuilderOptionsSetSLPVectorization(pbo, 1)
 
+	fmt.println(llvm.PrintModuleToString(l.module))
+
 	llvm.RunPasses(l.module, "default<O2>", l.target_machine, pbo)
+
+	fmt.println(llvm.PrintModuleToString(l.module))
 
 	llvm.SetModuleDataLayout(l.module, llvm.CreateTargetDataLayout(l.target_machine))
 	llvm.SetTarget(l.module, l.target_triple)
@@ -250,6 +254,35 @@ llvm_compile_type :: proc(l: ^LLVM_Backend, type_id: Ir_Index) -> (llvm_type: ll
 			u32(len(element_types)),
 			Packed = 0,
 		)
+
+	case .Struct:
+		fields_base := l.ir.extra[type.b]
+		fields_count := l.ir.extra[type.b + 1]
+
+		element_types := make([]llvm.TypeRef, fields_count)
+
+		for i in 0 ..< fields_count {
+			field_type_id := l.ir.extra[fields_base + 1 + i * 2]
+			element_types[i] = llvm_compile_type(l, field_type_id)
+		}
+
+		if type.a == IR_INVALID {
+			llvm_type = llvm.StructTypeInContext(
+				l.ctx,
+				raw_data(element_types),
+				u32(len(element_types)),
+				Packed = 0,
+			)
+		} else {
+			llvm_type = llvm.StructCreateNamed(l.ctx, strings.clone_to_cstring(l.ir.names[type.a]))
+
+			llvm.StructSetBody(
+				llvm_type,
+				raw_data(element_types),
+				u32(len(element_types)),
+				Packed = 0,
+			)
+		}
 
 	case .Type:
 		assert(false, "should be unreachable")
@@ -500,7 +533,17 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			case .Float:
 				as_i64 := llvm.BuildZExt(l.builder, source, llvm.Int64TypeInContext(l.ctx), "")
 				llvm_value = llvm.BuildUIToFP(l.builder, as_i64, destination, "")
-			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			case .Bool,
+			     .Struct,
+			     .Function,
+			     .Single_Pointer,
+			     .Multi_Pointer,
+			     .Slice,
+			     .Array,
+			     .Untyped_Int,
+			     .Untyped_Float,
+			     .Type,
+			     .Void:
 				unreachable()
 			}
 
@@ -514,7 +557,15 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 				llvm_value = llvm.BuildUIToFP(l.builder, source, destination, "")
 			case .Single_Pointer, .Multi_Pointer:
 				llvm_value = llvm.BuildIntToPtr(l.builder, source, destination, "")
-			case .Bool, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			case .Bool,
+			     .Struct,
+			     .Function,
+			     .Slice,
+			     .Array,
+			     .Untyped_Int,
+			     .Untyped_Float,
+			     .Type,
+			     .Void:
 				unreachable()
 			}
 
@@ -533,7 +584,17 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			case .Float:
 				llvm_value =
 					source_type.tag == .Signed_Int ? llvm.BuildSIToFP(l.builder, source, destination, "") : llvm.BuildUIToFP(l.builder, source, destination, "")
-			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			case .Bool,
+			     .Struct,
+			     .Function,
+			     .Single_Pointer,
+			     .Multi_Pointer,
+			     .Slice,
+			     .Array,
+			     .Untyped_Int,
+			     .Untyped_Float,
+			     .Type,
+			     .Void:
 				unreachable()
 			}
 
@@ -545,7 +606,17 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 				llvm_value = llvm.BuildFPToSI(l.builder, source, destination, "")
 			case .Float:
 				llvm_value = llvm.BuildFPCast(l.builder, source, destination, "")
-			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			case .Bool,
+			     .Struct,
+			     .Function,
+			     .Single_Pointer,
+			     .Multi_Pointer,
+			     .Slice,
+			     .Array,
+			     .Untyped_Int,
+			     .Untyped_Float,
+			     .Type,
+			     .Void:
 				unreachable()
 			}
 
@@ -555,11 +626,21 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 				llvm_value = llvm.BuildPtrToInt(l.builder, source, destination, "")
 			case .Single_Pointer, .Multi_Pointer:
 				llvm_value = llvm.BuildPointerCast(l.builder, source, destination, "")
-			case .Bool, .Signed_Int, .Float, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			case .Bool,
+			     .Struct,
+			     .Signed_Int,
+			     .Float,
+			     .Function,
+			     .Slice,
+			     .Array,
+			     .Untyped_Int,
+			     .Untyped_Float,
+			     .Type,
+			     .Void:
 				unreachable()
 			}
 
-		case .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+		case .Struct, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
 			unreachable()
 		}
 
@@ -609,11 +690,7 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 	case .Get_Element_Ptr:
 		assert(value_type.tag == .Single_Pointer || value_type.tag == .Multi_Pointer)
 
-		base_pointer_value := l.ir.values[value.a]
-
-		base_pointer_type := l.ir.types[base_pointer_value.type]
-
-		llvm_element_type := llvm_compile_type(l, base_pointer_type.a)
+		llvm_element_type := llvm_compile_type(l, value_type.a)
 
 		llvm_base_pointer := llvm_compile_value(l, value.a)
 
@@ -627,6 +704,15 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			1,
 			"",
 		)
+
+	case .Get_Struct_Field:
+		llvm_value = llvm.BuildExtractValue(
+			l.builder,
+			llvm_compile_value(l, value.a),
+			u32(value.b),
+			"",
+		)
+
 
 	case .Call:
 		callee_value := l.ir.values[value.a]
