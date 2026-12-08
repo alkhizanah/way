@@ -285,7 +285,7 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 	     .String:
 		return true
 
-	case .Negate, .Bool_Not, .Bit_Not:
+	case .Negate, .Bool_Not, .Bit_Not, .Cast:
 		return is_const_value(s, value.a)
 
 	case .Add,
@@ -821,10 +821,6 @@ analyze_identifier :: proc(
 
 					return append_value_with_struct(s, local_value)
 				}
-
-				if !check_type_compatibility(s, position, local_type_id, result_type_id) {
-					return IR_INVALID
-				}
 			}
 
 			return local.value
@@ -834,12 +830,6 @@ analyze_identifier :: proc(
 			assert(pointer_type.tag == .Single_Pointer)
 
 			local_type := pointer_type.a
-
-			if result_type_id != IR_INVALID {
-				if !check_type_compatibility(s, position, local_type, result_type_id) {
-					return IR_INVALID
-				}
-			}
 
 			return append_value(s, local_type, .Load, local.value, 0)
 		}
@@ -874,10 +864,6 @@ analyze_identifier :: proc(
 				actual_value.type = result_type_id
 
 				return append_value_with_struct(s, actual_value)
-			}
-
-			if !check_type_compatibility(s, position, actual_type_id, result_type_id) {
-				return IR_INVALID
 			}
 		}
 
@@ -2372,6 +2358,118 @@ analyze_call :: proc(
 	call_arguments_count := u32(call_arguments_node.b)
 
 	call_arguments := make([dynamic]Ir_Index)
+
+	if callee_value.tag == .Type {
+		if call_arguments_count == 0 {
+			sema_error(position, "type casting requires an argument, but nothing was provided")
+
+			return IR_INVALID
+		}
+
+		if call_arguments_count > 1 {
+			sema_error(
+				position,
+				"type casting takes only one argument, got %v",
+				call_arguments_count,
+			)
+
+			return IR_INVALID
+		}
+
+		type_id := callee_value.a
+
+		target := analyze_expr(s, type_id, s.ast.extra[call_arguments_base])
+
+		if target == IR_INVALID do return IR_INVALID
+
+		target_type_id := s.ir.values[target].type
+
+		if target_type_id != type_id {
+			cannot_cast := false
+
+			switch s.ir.types[target_type_id].tag {
+			case .Unsigned_Int:
+				cannot_cast = s.ir.types[type_id].tag == .Bool
+
+			case .Single_Pointer, .Multi_Pointer:
+				cannot_cast =
+					s.ir.types[type_id].tag != .Single_Pointer &&
+					s.ir.types[type_id].tag != .Multi_Pointer &&
+					s.ir.types[type_id].tag != .Unsigned_Int
+
+			case .Bool:
+				cannot_cast =
+					s.ir.types[type_id].tag == .Single_Pointer ||
+					s.ir.types[type_id].tag == .Multi_Pointer
+
+			case .Signed_Int, .Float:
+				cannot_cast =
+					s.ir.types[type_id].tag == .Single_Pointer ||
+					s.ir.types[type_id].tag == .Multi_Pointer ||
+					s.ir.types[type_id].tag == .Bool
+
+			case .Function, .Slice, .Array, .Type, .Void:
+				cannot_cast = true
+
+			// Should never happen
+			case .Untyped_Int, .Untyped_Float:
+				sema_error(
+					position,
+					"something is wrong with the type system, this should not be reached at all",
+				)
+
+				return IR_INVALID
+			}
+
+			switch s.ir.types[type_id].tag {
+			case .Unsigned_Int:
+				cannot_cast = s.ir.types[type_id].tag == .Bool
+
+			case .Single_Pointer, .Multi_Pointer:
+				cannot_cast =
+					s.ir.types[type_id].tag != .Single_Pointer &&
+					s.ir.types[type_id].tag != .Multi_Pointer &&
+					s.ir.types[type_id].tag != .Unsigned_Int
+
+			case .Bool:
+				cannot_cast =
+					s.ir.types[type_id].tag == .Single_Pointer ||
+					s.ir.types[type_id].tag == .Multi_Pointer
+
+			case .Signed_Int, .Float:
+				cannot_cast =
+					s.ir.types[type_id].tag == .Single_Pointer ||
+					s.ir.types[type_id].tag == .Multi_Pointer ||
+					s.ir.types[type_id].tag == .Bool
+
+			case .Function, .Slice, .Array, .Type, .Void:
+				cannot_cast = true
+
+			// Should never happen
+			case .Untyped_Int, .Untyped_Float:
+				sema_error(
+					position,
+					"something is wrong with the type system, this should not be reached at all",
+				)
+
+				return IR_INVALID
+			}
+
+			if cannot_cast {
+				sema_error(
+					position,
+					"cannot cast %v to %v",
+					s.ir.types[target_type_id].tag,
+					s.ir.types[type_id].tag,
+				)
+				return IR_INVALID
+			}
+
+			return append_value(s, type_id, .Cast, target, type_id)
+		} else {
+			return target
+		}
+	}
 
 	if callee_value.tag == .Generic_Function {
 		function_node := s.ast.nodes[callee_value.a]

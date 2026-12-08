@@ -486,6 +486,83 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			llvm_value = llvm.BuildLoad2(l.builder, llvm_value_type, llvm_pointer_value, "")
 		}
 
+	case .Cast:
+		source_id := value.a
+		source_type := l.ir.types[l.ir.values[source_id].type]
+		source := llvm_compile_value(l, source_id)
+		destination := llvm_value_type
+
+		switch source_type.tag {
+		case .Bool:
+			switch value_type.tag {
+			case .Unsigned_Int, .Signed_Int:
+				llvm_value = llvm.BuildZExt(l.builder, source, destination, "")
+			case .Float:
+				as_i64 := llvm.BuildZExt(l.builder, source, llvm.Int64TypeInContext(l.ctx), "")
+				llvm_value = llvm.BuildUIToFP(l.builder, as_i64, destination, "")
+			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+				unreachable()
+			}
+
+		case .Unsigned_Int:
+			switch value_type.tag {
+			case .Unsigned_Int:
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
+			case .Signed_Int:
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
+			case .Float:
+				llvm_value = llvm.BuildUIToFP(l.builder, source, destination, "")
+			case .Single_Pointer, .Multi_Pointer:
+				llvm_value = llvm.BuildIntToPtr(l.builder, source, destination, "")
+			case .Bool, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+				unreachable()
+			}
+
+		case .Signed_Int:
+			switch value_type.tag {
+			case .Unsigned_Int:
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
+			case .Signed_Int:
+				llvm_value = llvm.BuildIntCast2(
+					l.builder,
+					source,
+					destination,
+					source_type.tag == .Signed_Int ? 1 : 0,
+					"",
+				)
+			case .Float:
+				llvm_value =
+					source_type.tag == .Signed_Int ? llvm.BuildSIToFP(l.builder, source, destination, "") : llvm.BuildUIToFP(l.builder, source, destination, "")
+			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+				unreachable()
+			}
+
+		case .Float:
+			switch value_type.tag {
+			case .Unsigned_Int:
+				llvm_value = llvm.BuildFPToUI(l.builder, source, destination, "")
+			case .Signed_Int:
+				llvm_value = llvm.BuildFPToSI(l.builder, source, destination, "")
+			case .Float:
+				llvm_value = llvm.BuildFPCast(l.builder, source, destination, "")
+			case .Bool, .Function, .Single_Pointer, .Multi_Pointer, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+				unreachable()
+			}
+
+		case .Single_Pointer, .Multi_Pointer:
+			switch value_type.tag {
+			case .Unsigned_Int:
+				llvm_value = llvm.BuildPtrToInt(l.builder, source, destination, "")
+			case .Single_Pointer, .Multi_Pointer:
+				llvm_value = llvm.BuildPointerCast(l.builder, source, destination, "")
+			case .Bool, .Signed_Int, .Float, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+				unreachable()
+			}
+
+		case .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+			unreachable()
+		}
+
 	case .Global:
 		llvm_value = l.globals[value.a]
 

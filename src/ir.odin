@@ -66,6 +66,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to a type
 	Type,
 
+	// a is the index to the target
+	Cast,
+
 	// two value indices as operands
 	Add,
 	Sub,
