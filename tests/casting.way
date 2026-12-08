@@ -1,0 +1,92 @@
+printf :: fn ([*]u8) => foreign;
+
+report :: fn (name: [*]u8, passed: bool) {
+    if passed {
+        printf("PASS: ");
+    } else {
+        printf("FAIL: ");
+    }
+
+    printf(name);
+    printf("\n");
+}
+
+main :: fn () -> u8 {
+    // Integer widening and narrowing, including signedness changes.
+    u8_value: u8 = 255;
+    u16_value := u16(u8_value);
+    report("u8 -> u16", u16_value == 255);
+
+    u16_large: u16 = 513;
+    u8_narrowed := u8(u16_large);
+    report("u16 -> u8 truncates to 1", u8_narrowed == 1);
+
+    s8_negative: s8 = -5;
+    s16_value := s16(s8_negative);
+    expected_s16: s16 = -5;
+    report("s8 -> s16 sign extends", s16_value == expected_s16);
+
+    s16_positive: s16 = 300;
+    u8_from_signed := u8(s16_positive);
+    report("s16 -> u8", u8_from_signed == 44);
+
+    u16_for_signed: u16 = 65535;
+    s32_from_unsigned := s32(u16_for_signed);
+    report("u16 -> s32 zero extends", s32_from_unsigned == 65535);
+
+    // Integer and floating-point conversions.
+    unsigned_for_float: u32 = 42;
+    float_from_unsigned := f64(unsigned_for_float);
+    report("u32 -> f64", float_from_unsigned == 42.0);
+
+    signed_for_float: s32 = -42;
+    float_from_signed := f32(signed_for_float);
+    expected_f32: f32 = -42.0;
+    report("s32 -> f32", float_from_signed == expected_f32);
+
+    float_for_unsigned: f64 = 42.75;
+    unsigned_from_float := u32(float_for_unsigned);
+    report("f64 -> u32 truncates fractional part", unsigned_from_float == 42);
+
+    float_for_signed: f64 = -42.75;
+    signed_from_float := s32(float_for_signed);
+    expected_s32: s32 = -42;
+    report("f64 -> s32 truncates toward zero", signed_from_float == expected_s32);
+
+    small_float: f64 = 1.5;
+    narrow_float := f32(small_float);
+    report("f64 -> f32", narrow_float == 1.5);
+
+    // Boolean conversion: false/true should become zero/one.
+    false_value := u8(false);
+    true_value := u8(true);
+    report("false -> u8 is 0", false_value == 0);
+    report("true -> u8 is 1", true_value == 1);
+
+    false_float := f64(false);
+    true_float := f64(true);
+    report("false -> f64 is 0", false_float == 0.0);
+    report("true -> f64 is 1", true_float == 1.0);
+
+    // Pointer/integer round trips. The pointer is never dereferenced after
+    // conversion; this only checks that casts preserve its representation.
+    value: u8 = 7;
+    single_pointer: *u8 = &value;
+    pointer_as_uint := u64(single_pointer);
+    single_pointer_again := (*u8)(pointer_as_uint);
+    report("single pointer -> usize -> pointer", single_pointer_again == single_pointer);
+
+    first_value: u8 = 10;
+    multi_pointer: [*]u8 = ([*]u8)(&first_value);
+    multi_pointer_as_uint := u64(multi_pointer);
+    multi_pointer_again := ([*]u8)(multi_pointer_as_uint);
+    report("multi pointer -> usize -> pointer", multi_pointer_again == multi_pointer);
+
+    // Reinterpret a single pointer as a multi-pointer and back.
+    multi_from_single := ([*]u8)(single_pointer);
+    single_from_multi := (*u8)(multi_from_single);
+    report("single pointer -> multi-pointer", single_from_multi == single_pointer);
+
+    printf("Casting tests complete.\n");
+    return 0;
+}
