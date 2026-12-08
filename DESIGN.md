@@ -195,13 +195,13 @@ Let's see an example:
 
 ```
 drop_while :: fn (xs: []u8, p: *fn (x: u8) -> bool) -> []u8 {
-    i := 0;
+    i : u64 = 0;
 
     while p(xs[i]) {
         i += 1;
     }
 
-    return xs[i + 1..];
+    return xs[i..];
 }
 ```
 
@@ -209,9 +209,11 @@ This could be also written as a `for` loop:
 
 ```
 drop_while :: fn (xs: []u8, p: *fn (x: u8) -> bool) -> []u8 {
-    for i := 0; p(xs[i]); i += 1 {}
+    i : u64;
 
-    return xs[i + 1..];
+    for i = 0; p(xs[i]); i += 1 {}
+
+    return xs[i..];
 }
 ```
 
