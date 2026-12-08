@@ -1,9 +1,9 @@
 package main
 
-import "core:path/filepath"
 import "core:c"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "llvm"
 
@@ -83,7 +83,15 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 	)
 
 	state, _, stderr, _ := os.process_exec(
-		{command = {"clang", object_file_path, "-o", output_file_path, "-lm" when ODIN_OS != .Windows else ""}},
+		{
+			command = {
+				"clang",
+				object_file_path,
+				"-o",
+				output_file_path,
+				"-lm" when ODIN_OS != .Windows else "",
+			},
+		},
 		context.allocator,
 	)
 
@@ -155,6 +163,21 @@ llvm_start :: proc(l: ^LLVM_Backend) {
 			}
 		}
 	}
+}
+
+make_slice :: proc(l: ^LLVM_Backend, ptr_val, len_val: llvm.ValueRef) -> llvm.ValueRef {
+	if llvm.IsConstant(ptr_val) != 0 && llvm.IsConstant(len_val) != 0 {
+		vals := [2]llvm.ValueRef{ptr_val, len_val}
+		return llvm.ConstStructInContext(l.ctx, &vals[0], len(vals), Packed = 0)
+	}
+
+	fields := [2]llvm.TypeRef{llvm.PointerTypeInContext(l.ctx, 0), llvm.Int64TypeInContext(l.ctx)}
+	slice_type := llvm.StructTypeInContext(l.ctx, &fields[0], len(fields), Packed = 0)
+
+	agg := llvm.GetPoison(slice_type)
+	agg = llvm.BuildInsertValue(l.builder, agg, ptr_val, 0, "")
+	agg = llvm.BuildInsertValue(l.builder, agg, len_val, 1, "")
+	return agg
 }
 
 llvm_compile_type :: proc(l: ^LLVM_Backend, type_id: Ir_Index) -> (llvm_type: llvm.TypeRef) {
@@ -585,6 +608,109 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			u32(len(constant_vals)),
 			Packed = 0,
 		)
+
+	case .Slice:
+		target := llvm_compile_value(l, value.a)
+
+		target_type_id := l.ir.values[value.a].type
+		target_type := l.ir.types[target_type_id]
+
+		start := llvm_compile_value(l, l.ir.extra[value.b])
+		end := llvm_compile_value(l, l.ir.extra[value.b + 1])
+
+		is_const :=
+			llvm.IsConstant(target) != 0 &&
+			llvm.IsConstant(start) != 0 &&
+			llvm.IsConstant(end) != 0
+
+		computed_len: llvm.ValueRef
+
+		if is_const {
+			computed_len = llvm.ConstSub(end, start)
+		} else {
+			computed_len = llvm.BuildSub(l.builder, end, start, "")
+		}
+
+		#partial switch target_type.tag {
+		case .Multi_Pointer:
+			child_type := llvm_compile_type(l, target_type.a)
+			computed_ptr: llvm.ValueRef
+
+			if is_const {
+				computed_ptr = llvm.ConstGEP2(child_type, target, &start, 1)
+			} else {
+				computed_ptr = llvm.BuildGEP2(l.builder, child_type, target, &start, 1, "")
+			}
+
+			llvm_value = make_slice(l, computed_ptr, computed_len)
+
+		case .Slice:
+			child_type := llvm_compile_type(l, target_type.a)
+
+			slice_ptr: llvm.ValueRef
+			computed_ptr: llvm.ValueRef
+
+			if is_const {
+				slice_ptr = llvm.GetAggregateElement(target, 0)
+				computed_ptr = llvm.ConstGEP2(child_type, slice_ptr, &start, 1)
+			} else {
+				slice_ptr = llvm.BuildExtractValue(l.builder, target, 0, "")
+				computed_ptr = llvm.BuildGEP2(l.builder, child_type, slice_ptr, &start, 1, "")
+			}
+
+			llvm_value = make_slice(l, computed_ptr, computed_len)
+
+		case .Array:
+			array_type := llvm_compile_type(l, target_type_id)
+
+			indices := [2]llvm.ValueRef{llvm.ConstInt(llvm.Int32TypeInContext(l.ctx), 0, 0), start}
+
+			computed_ptr: llvm.ValueRef
+
+			if is_const {
+				global_array := llvm.AddGlobal(l.module, array_type, "")
+				llvm.SetInitializer(global_array, target)
+				llvm.SetGlobalConstant(global_array, 1)
+				llvm.SetLinkage(global_array, .PrivateLinkage)
+
+				computed_ptr = llvm.ConstInBoundsGEP2(
+					array_type,
+					global_array,
+					&indices[0],
+					len(indices),
+				)
+			} else {
+				alloca_block := llvm.GetEntryBasicBlock(l.function)
+				ip := llvm.GetInsertBlock(l.builder)
+				first := llvm.GetFirstInstruction(alloca_block)
+
+				if first != nil {
+					llvm.PositionBuilderBefore(l.builder, first)
+				} else {
+					llvm.PositionBuilderAtEnd(l.builder, alloca_block)
+				}
+
+				array_ptr := llvm.BuildAlloca(l.builder, array_type, "")
+
+				llvm.PositionBuilderAtEnd(l.builder, ip)
+
+				llvm.BuildStore(l.builder, target, array_ptr)
+
+				computed_ptr = llvm.BuildInBoundsGEP2(
+					l.builder,
+					array_type,
+					array_ptr,
+					&indices[0],
+					len(indices),
+					"",
+				)
+			}
+
+			llvm_value = make_slice(l, computed_ptr, computed_len)
+
+		case:
+			unreachable()
+		}
 
 	case .Type:
 		assert(false, "should be unreachable")

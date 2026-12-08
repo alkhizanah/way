@@ -60,6 +60,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to a foreign function
 	Foreign_Function,
 
+	// a is an index to the target and b is a pair of start and end (must not be IR_INVALID)
+	Slice,
+
 	// a is an index to a type
 	Type,
 
