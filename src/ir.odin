@@ -111,6 +111,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to value which is the base pointer, and b is an index to the value which is the offset
 	Get_Element_Ptr,
 
+	// a is an index to value which is the array, and b is an index to the offset (use Get_Element_Ptr if you have a pointer to the array instead)
+	Get_Array_Element,
+
 	// a is an index to value which is the struct, and b is the offset (use Get_Element_Ptr if you have a pointer to the struct instead)
 	Get_Struct_Field,
 

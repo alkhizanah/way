@@ -352,7 +352,14 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 
 		return true
 
-	case .Global, .Alloca, .Call, .Parameter, .Get_Element_Ptr, .Get_Struct_Field, .Load:
+	case .Global,
+	     .Alloca,
+	     .Call,
+	     .Parameter,
+	     .Get_Element_Ptr,
+	     .Get_Struct_Field,
+	     .Get_Array_Element,
+	     .Load:
 		return false
 	}
 
@@ -1231,7 +1238,12 @@ analyze_struct :: proc(
 	ast_fields_count := s.ast.extra[node.b + 1]
 
 	if u32(ast_fields_count) != u32(struct_type_fields_count) {
-		sema_error(position, "expected %v field(s), got %v", struct_type_fields_count, ast_fields_count)
+		sema_error(
+			position,
+			"expected %v field(s), got %v",
+			struct_type_fields_count,
+			ast_fields_count,
+		)
 
 		return IR_INVALID
 	}
@@ -1448,7 +1460,17 @@ analyze_reference :: proc(
 
 		pointer_value := s.ir.values[pointer_value_id]
 
-		return pointer_value_id
+		if s.ir.types[target_value.type].tag == .Array {
+			return append_value(
+				s,
+				intern_type(s, .Multi_Pointer, s.ir.types[target_value.type].a, 0),
+				.Cast,
+				pointer_value_id,
+				0,
+			)
+		} else {
+			return pointer_value_id
+		}
 	} else {
 		sema_error(position, "cannot reference an rvalue")
 
@@ -2270,6 +2292,30 @@ analyze_subscript :: proc(
 		)
 
 		return append_value(s, child_type_id, .Load, element_ptr, 0)
+	} else if target_value_type.tag == .Array {
+		if target_value.tag == .Load {
+			child_type_id := target_value_type.a
+
+			element_ptr := append_value(
+				s,
+				intern_type(s, .Single_Pointer, child_type_id, 0),
+				.Get_Element_Ptr,
+				target_value.a,
+				index_value_id,
+			)
+
+			return append_value(s, child_type_id, .Load, element_ptr, 0)
+		} else {
+			child_type_id := target_value_type.a
+
+			return append_value(
+				s,
+				child_type_id,
+				.Get_Array_Element,
+				target_value_id,
+				index_value_id,
+			)
+		}
 	} else {
 		sema_error(
 			position,

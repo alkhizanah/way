@@ -61,7 +61,11 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 	llvm.PassBuilderOptionsSetLoopVectorization(pbo, 1)
 	llvm.PassBuilderOptionsSetSLPVectorization(pbo, 1)
 
+	fmt.println(llvm.PrintModuleToString(l.module))
+
 	llvm.RunPasses(l.module, "default<O2>", l.target_machine, pbo)
+
+	fmt.println(llvm.PrintModuleToString(l.module))
 
 	llvm.SetModuleDataLayout(l.module, llvm.CreateTargetDataLayout(l.target_machine))
 	llvm.SetTarget(l.module, l.target_triple)
@@ -684,23 +688,26 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 		}
 
 	case .Get_Element_Ptr:
-		assert(value_type.tag == .Single_Pointer || value_type.tag == .Multi_Pointer)
-
-		llvm_element_type := llvm_compile_type(l, value_type.a)
-
-		llvm_base_pointer := llvm_compile_value(l, value.a)
+		assert(value_type.tag == .Single_Pointer || value_type.tag == .Multi_Pointer || value_type.tag == .Array)
 
 		llvm_index := llvm_compile_value(l, value.b)
 
 		llvm_value = llvm.BuildGEP2(
 			l.builder,
-			llvm_element_type,
-			llvm_base_pointer,
+			llvm_compile_type(l, value_type.a),
+			llvm_compile_value(l, value.a),
 			&llvm_index,
 			1,
 			"",
 		)
 
+	case .Get_Array_Element:
+		llvm_value = llvm.BuildExtractElement(
+			l.builder,
+			llvm_compile_value(l, value.a),
+			llvm_compile_value(l, value.b),
+			"",
+		)
 	case .Get_Struct_Field:
 		llvm_value = llvm.BuildExtractValue(
 			l.builder,
