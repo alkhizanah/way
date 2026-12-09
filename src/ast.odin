@@ -15,6 +15,8 @@ Ast_Node_Tag :: enum {
 	Float,
 	// a is an index into the target (either an array or a slice or a multi-pointer) and b is an index into a pair of start and end, either can be AST_INVALID (also both can be)
 	Slice,
+	// a is an index into the struct type, is an index into pair (base, count), and the array contains pairs of (name, value)
+	Struct,
 	// a is the bit width
 	Unsigned_Int_Type,
 	Signed_Int_Type,

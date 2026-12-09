@@ -768,6 +768,44 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			Packed = 0,
 		)
 
+	case .Struct:
+		fields_base := value.a
+		fields_count := value.b
+
+		fields := make([dynamic]llvm.ValueRef)
+
+		defer delete(fields)
+
+		all_consts := true
+
+		for i in 0 ..< fields_count {
+			field := llvm_compile_value(l, l.ir.extra[fields_base + i])
+
+			append(&fields, field)
+
+			if llvm.IsConstant(field) == 0 {
+				all_consts = false
+			}
+		}
+
+
+		if all_consts {
+			llvm_value = llvm.ConstStructInContext(
+				l.ctx,
+				raw_data(fields),
+				u32(len(fields)),
+				Packed = 0,
+			)
+		} else {
+			agg := llvm.GetPoison(llvm_value_type)
+
+			for field, i in fields {
+				agg = llvm.BuildInsertValue(l.builder, agg, field, u32(i), "")
+			}
+
+			return agg
+		}
+
 	case .Slice:
 		target := llvm_compile_value(l, value.a)
 

@@ -123,7 +123,7 @@ parse_global :: proc(p: ^Parser) -> bool {
 	target: ^[dynamic]Ast_Binding = &p.ast.global_variables
 
 	if !peek_token(p, .Colon) && !peek_token(p, .Assign) {
-		type = parse_expr(p, .Lowest, stop_on_assign = true)
+		type = parse_expr(p, .Lowest)
 
 		if type == AST_INVALID do return false
 	}
@@ -148,6 +148,8 @@ parse_global :: proc(p: ^Parser) -> bool {
 }
 
 parse_stmt :: proc(p: ^Parser) -> Ast_Index {
+	for allow_token(p, .Semicolon) {}
+
 	if peek_token(p, .Identifier) {
 		lexer := p.lexer
 		previous_token := p.previous_token
@@ -211,7 +213,7 @@ parse_binding :: proc(p: ^Parser) -> Ast_Index {
 	tag: Ast_Node_Tag
 
 	if !peek_token(p, .Colon) && !peek_token(p, .Assign) {
-		type = parse_expr(p, .Lowest, stop_on_assign = true)
+		type = parse_expr(p, .Lowest)
 
 		if type == AST_INVALID do return AST_INVALID
 	}
@@ -464,12 +466,10 @@ precedence_of_token :: proc(tag: Token_Tag) -> Precedence {
 	}
 }
 
-parse_expr :: proc(p: ^Parser, precedence: Precedence, stop_on_assign := false) -> Ast_Index {
+parse_expr :: proc(p: ^Parser, precedence: Precedence) -> Ast_Index {
 	a := parse_unary_expr(p)
 
 	for precedence_of_token(p.current_token.tag) > precedence {
-		if stop_on_assign && p.current_token.tag == .Assign do break
-
 		if a == AST_INVALID do return AST_INVALID
 
 		a = parse_binary_expr(p, a)
@@ -708,6 +708,56 @@ parse_field_access :: proc(p: ^Parser, target: Ast_Index) -> Ast_Index {
 		identifier := parse_identifier(p)
 
 		return append_node(p, .Field_Access, target, identifier, token.position)
+	} else if peek_token(p, .Brace_Open) {
+		advance_token(p)
+
+		extra := make([dynamic]Ast_Index)
+
+		defer delete(extra)
+
+		fields_count : Ast_Index
+
+		for !allow_token(p, .Brace_Close) {
+			if _, ok := expect_token(p, .Dot); !ok do return AST_INVALID
+
+			if !peek_token(p, .Identifier) {
+				syntax_error(
+					p.current_token.position,
+					"expected an identifier for a field name but got %v",
+					token_tag_string[p.current_token.tag],
+				)
+
+				return AST_INVALID
+			}
+
+			name := parse_identifier(p)
+
+			if _, ok := expect_token(p, .Assign); !ok do return AST_INVALID
+
+			value := parse_expr(p, .Lowest)
+
+			if value == AST_INVALID do return AST_INVALID
+
+			append(&extra, name, value)
+
+			fields_count += 1
+
+			if !allow_token(p, .Comma) {
+				if _, ok := expect_token(p, .Brace_Close); !ok do return AST_INVALID
+
+				break
+			}
+		}
+
+		fields_base := Ast_Index(len(p.ast.extra))
+
+		append(&p.ast.extra, ..extra[:])
+
+		b := Ast_Index(len(p.ast.extra))
+
+		append(&p.ast.extra, fields_base, fields_count)
+
+		return append_node(p, .Struct, target, b, token.position)
 	} else {
 		syntax_error(
 			token.position,

@@ -342,6 +342,16 @@ is_const_value :: proc(s: ^Sema, value_id: Ir_Index) -> bool {
 
 		return is_const_value(s, value.a) && is_const_value(s, start) && is_const_value(s, end)
 
+	case .Struct:
+		fields_base := value.a
+		fields_count := value.b
+
+		for i in 0 ..< fields_count {
+			if !is_const_value(s, s.ir.extra[fields_base + i]) do return false
+		}
+
+		return true
+
 	case .Global, .Alloca, .Call, .Parameter, .Get_Element_Ptr, .Get_Struct_Field, .Load:
 		return false
 	}
@@ -670,6 +680,9 @@ analyze_expr :: proc(
 
 	case .False:
 		return analyze_bool(s, result_type, false, position)
+
+	case .Struct:
+		return analyze_struct(s, result_type, node, position)
 
 	case .Null:
 		return analyze_null(s, result_type, position)
@@ -1171,6 +1184,103 @@ analyze_slice :: proc(
 	append(&s.ir.extra, start, end)
 
 	return append_value(s, intern_type(s, .Slice, child_type_id, 0), .Slice, target, b)
+}
+
+analyze_struct :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+) -> Ir_Index {
+	type_meta := intern_type(s, .Type, 0, 0)
+
+	struct_type_value := analyze_expr(s, type_meta, node.a)
+
+	if struct_type_value == IR_INVALID do return IR_INVALID
+
+	if s.ir.values[struct_type_value].type != type_meta {
+		sema_error(
+			position,
+			"expected a type, got '%s'",
+			type_to_string_temp(s, s.ir.values[struct_type_value].type),
+		)
+
+		return IR_INVALID
+	}
+
+	struct_type_id := s.ir.values[struct_type_value].a
+
+	struct_type := s.ir.types[struct_type_id]
+
+	if struct_type.tag != .Struct {
+		sema_error(
+			position,
+			"expected a struct type, got '%s'",
+			type_to_string_temp(s, struct_type_id),
+		)
+
+		return IR_INVALID
+	}
+
+	fields_map := make(map[string]Ir_Index)
+
+	struct_type_fields_base := s.ir.extra[struct_type.b]
+	struct_type_fields_count := s.ir.extra[struct_type.b + 1]
+
+	ast_fields_base := s.ast.extra[node.b]
+	ast_fields_count := s.ast.extra[node.b + 1]
+
+	if u32(ast_fields_count) != u32(struct_type_fields_count) {
+		sema_error(position, "expected %v field(s), got %v", struct_type_fields_count, ast_fields_count)
+
+		return IR_INVALID
+	}
+
+	for i in 0 ..< struct_type_fields_count {
+		name := s.ir.names[s.ir.extra[struct_type_fields_base + i * 2]]
+		type := s.ir.extra[struct_type_fields_base + 1 + i * 2]
+
+		fields_map[name] = type
+	}
+
+	for i in 0 ..< ast_fields_count {
+		ast_field_name := s.ast.nodes[s.ast.extra[ast_fields_base + i * 2]]
+		ast_field_value := s.ast.extra[ast_fields_base + 1 + i * 2]
+		ast_field_value_position := s.ast.positions[ast_field_value]
+
+		field_name := string(s.ast.strings[ast_field_name.a:][:ast_field_name.b])
+
+		field_type, found := fields_map[field_name]
+
+		if !found {
+			sema_error(
+				position,
+				"'%s' is not a field in %s",
+				field_name,
+				type_to_string_temp(s, struct_type_id),
+			)
+
+			return IR_INVALID
+		}
+
+		field_value := analyze_expr(s, field_type, ast_field_value)
+
+		if field_value == IR_INVALID do return IR_INVALID
+
+		if !check_type_compatibility(s, ast_field_value_position, s.ir.values[field_value].type, field_type) do return IR_INVALID
+
+		fields_map[field_name] = field_value
+	}
+
+	fields_base := Ir_Index(len(s.ir.extra))
+
+	for i in 0 ..< struct_type_fields_count {
+		name := s.ir.names[s.ir.extra[struct_type_fields_base + i * 2]]
+		value := fields_map[name]
+		append(&s.ir.extra, value)
+	}
+
+	return append_value(s, struct_type_id, .Struct, fields_base, struct_type_fields_count)
 }
 
 analyze_null :: proc(s: ^Sema, result_type_id: Ir_Index, position: Position) -> Ir_Index {

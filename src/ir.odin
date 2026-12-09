@@ -68,6 +68,9 @@ Ir_Value_Tag :: enum {
 	// a is an index to the target and b is a pair of start and end (must not be IR_INVALID)
 	Slice,
 
+	// a is the base, and b is count, and the array contains the values sorted as the order of declaration in the struct type
+	Struct,
+
 	// a is an index to a type
 	Type,
 
