@@ -1478,7 +1478,7 @@ analyze_reference :: proc(
 
 		pointer_value := s.ir.values[pointer_value_id]
 
-		if s.ir.types[target_value.type].tag == .Array {
+		if result_type_id != IR_INVALID && s.ir.types[target_value.type].tag == .Array && s.ir.types[result_type_id].tag == .Multi_Pointer {
 			return append_value(
 				s,
 				intern_type(s, .Multi_Pointer, s.ir.types[target_value.type].a, 0),
