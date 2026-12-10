@@ -1070,6 +1070,7 @@ analyze_slice :: proc(
 			target_type_id = child_type_id
 			target_type = child_type
 		} else if child_type.tag == .Array {
+			array_length_hint = u64(child_type.b)
 			target_type_id = intern_type(s, .Multi_Pointer, child_type_id, 0)
 			target_type = s.ir.types[target_type_id]
 			target = append_value(s, target_type_id, .Cast, target, 0)
