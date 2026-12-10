@@ -1050,16 +1050,29 @@ analyze_slice :: proc(
 	start_node := s.ast.extra[node.b]
 	end_node := s.ast.extra[node.b + 1]
 
+	array_length_hint := max(u64)
+
+	if s.ir.values[target].tag == .Load {
+		if target_type.tag == .Array {
+			array_length_hint = u64(target_type.b)
+			target_type_id = intern_type(s, .Multi_Pointer, target_type.a, 0)
+			target_type = s.ir.types[target_type_id]
+			target = append_value(s, target_type_id, .Cast, s.ir.values[target].a, 0)
+		}
+	}
+
 	if target_type.tag == .Single_Pointer {
 		child_type_id := target_type.a
 		child_type := s.ir.types[child_type_id]
 
-		if child_type.tag == .Multi_Pointer ||
-		   child_type.tag == .Slice ||
-		   child_type.tag == .Array {
+		if child_type.tag == .Multi_Pointer || child_type.tag == .Slice {
 			target = append_value(s, child_type_id, .Load, target, 0)
 			target_type_id = child_type_id
 			target_type = child_type
+		} else if child_type.tag == .Array {
+			target_type_id = intern_type(s, .Multi_Pointer, child_type_id, 0)
+			target_type = s.ir.types[target_type_id]
+			target = append_value(s, target_type_id, .Cast, target, 0)
 		} else {
 			sema_error(position, "cannot slice a '%s'", type_to_string_temp(s, target_type_id))
 
@@ -1081,17 +1094,21 @@ analyze_slice :: proc(
 		}
 
 		if end_node == AST_INVALID {
-			sema_error(
-				position,
-				"slice end cannot be inferred since the target is a multi-pointer",
-			)
+			if array_length_hint == max(u64) {
+				sema_error(
+					position,
+					"slice end cannot be inferred since the target is a multi-pointer",
+				)
 
-			return IR_INVALID
+				return IR_INVALID
+			} else {
+				end = append_int_value(s, intern_type(s, .Unsigned_Int, 64, 0), array_length_hint)
+			}
+		} else {
+			end = analyze_expr(s, IR_INVALID, end_node)
+
+			if end == IR_INVALID do return IR_INVALID
 		}
-
-		end = analyze_expr(s, IR_INVALID, end_node)
-
-		if end == IR_INVALID do return IR_INVALID
 
 	case .Slice:
 		if start_node == AST_INVALID {
