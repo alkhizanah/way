@@ -790,11 +790,10 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 
 
 		if all_consts {
-			llvm_value = llvm.ConstStructInContext(
-				l.ctx,
+			llvm_value = llvm.ConstNamedStruct(
+				llvm_value_type,
 				raw_data(fields),
 				u32(len(fields)),
-				Packed = 0,
 			)
 		} else {
 			agg := llvm.GetPoison(llvm_value_type)
