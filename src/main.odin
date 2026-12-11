@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
+import "llvm"
+
 main :: proc() {
 	program := os.args[0]
 
@@ -16,16 +18,37 @@ main :: proc() {
 
 	switch command {
 	case "compile":
-		if len(os.args) < 3 {
+		input_file_path := ""
+		output_llvm := false
+
+		for i := 2; i < len(os.args); i += 1 {
+			arg := os.args[i]
+
+			if strings.starts_with(arg, "--") {
+				switch arg {
+				case "--output-llvm":
+					output_llvm = true
+
+				case:
+					fmt.eprintfln("error: unknown option: %s", arg)
+					os.exit(1)
+				}
+			} else if input_file_path == "" {
+				input_file_path = arg
+			} else {
+				fmt.eprintfln("error: extra argument: %s", arg)
+				os.exit(1)
+			}
+		}
+
+		if input_file_path == "" {
 			fmt.eprintfln("error: no input file path is provided")
 			os.exit(1)
 		}
 
-		file_path := os.args[2]
-
 		parser: Parser
 
-		if !parser_init(&parser, file_path) do os.exit(1)
+		if !parser_init(&parser, input_file_path) do os.exit(1)
 
 		if !parse(&parser) do os.exit(1)
 
@@ -47,7 +70,7 @@ main :: proc() {
 
 		llvm_start(&llvm_backend)
 
-		output_file_path := file_path
+		output_file_path := input_file_path
 
 		if strings.ends_with(output_file_path, ".way") {
 			output_file_path = output_file_path[:len(output_file_path) - 4]
@@ -56,6 +79,11 @@ main :: proc() {
 		}
 
 		llvm_commit(&llvm_backend, output_file_path)
+
+
+		if output_llvm {
+			llvm.PrintModuleToFile(llvm_backend.module, fmt.ctprintf("%s.ll", output_file_path), nil)
+		}
 
 	case:
 		fmt.eprintfln("error: unhandled command: %v", command)
