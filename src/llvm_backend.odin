@@ -53,7 +53,7 @@ llvm_init :: proc(l: ^LLVM_Backend, name: cstring, ir: ^Ir) {
 	l.cached_values = make(map[Ir_Index]llvm.ValueRef, len(l.ir.values))
 }
 
-llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
+llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string, link_libraries: []string) {
 	pbo := llvm.CreatePassBuilderOptions()
 
 	llvm.PassBuilderOptionsSetVerifyEach(pbo, 1)
@@ -82,18 +82,15 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string) {
 		nil,
 	)
 
-	state, _, stderr, _ := os.process_exec(
-		{
-			command = {
-				"clang",
-				object_file_path,
-				"-o",
-				output_file_path,
-				"-lm" when ODIN_OS != .Windows else "",
-			},
-		},
-		context.allocator,
-	)
+	command := make([dynamic]string)
+
+	append(&command, "clang", object_file_path, "-o", output_file_path, "-lm" when ODIN_OS != .Windows else "")
+
+	for link_library in link_libraries {
+		append(&command, fmt.tprintf("-l%s", link_library))
+	}
+
+	state, _, stderr, _ := os.process_exec({command = command[:]}, context.allocator)
 
 	if state.exit_code != 0 {
 		fmt.println("clang faild to link the program:")

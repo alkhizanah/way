@@ -20,14 +20,24 @@ main :: proc() {
 	case "compile":
 		input_file_path := ""
 		output_llvm := false
+		link_libraries := make([dynamic]string)
 
 		for i := 2; i < len(os.args); i += 1 {
 			arg := os.args[i]
 
-			if strings.starts_with(arg, "--") {
+			if strings.starts_with(arg, "-") {
 				switch arg {
 				case "--output-llvm":
 					output_llvm = true
+
+				case "--link-library", "-l":
+					if i + 1 < len(os.args) {
+						i += 1
+						append(&link_libraries, os.args[i])
+					} else {
+						fmt.eprintfln("error: no library name is provided for --link-library")
+						os.exit(1)
+					}
 
 				case:
 					fmt.eprintfln("error: unknown option: %s", arg)
@@ -78,7 +88,7 @@ main :: proc() {
 			output_file_path = fmt.tprintf("%s.out", output_file_path)
 		}
 
-		llvm_commit(&llvm_backend, output_file_path)
+		llvm_commit(&llvm_backend, output_file_path, link_libraries[:])
 
 
 		if output_llvm {
