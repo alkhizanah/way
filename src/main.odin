@@ -90,7 +90,6 @@ main :: proc() {
 
 		llvm_commit(&llvm_backend, output_file_path, link_libraries[:])
 
-
 		if output_llvm {
 			llvm.PrintModuleToFile(llvm_backend.module, fmt.ctprintf("%s.ll", output_file_path), nil)
 		}

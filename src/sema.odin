@@ -691,6 +691,9 @@ analyze_expr :: proc(
 	case .Struct:
 		return analyze_struct(s, result_type, node, position)
 
+	case .Untyped_Struct:
+		return analyze_untyped_struct(s, result_type, node, position)
+
 	case .Null:
 		return analyze_null(s, result_type, position)
 
@@ -1311,6 +1314,95 @@ analyze_struct :: proc(
 	}
 
 	return append_value(s, struct_type_id, .Struct, fields_base, struct_type_fields_count)
+}
+
+analyze_untyped_struct :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+) -> Ir_Index {
+	if result_type_id == IR_INVALID {
+		sema_error(position, "could not infer struct type, you must provide a type hint or use a struct literal `T.{}`")
+
+		return IR_INVALID
+	}
+
+	struct_type_id := result_type_id
+
+	struct_type := s.ir.types[struct_type_id]
+
+	if struct_type.tag != .Struct {
+		sema_error(position, "inferred type is not a struct type, it was '%s'", type_to_string_temp(s, result_type_id))
+
+		return IR_INVALID
+	}
+
+	fields_map := make(map[string]Ir_Index)
+
+	struct_type_fields_base := s.ir.extra[struct_type.b]
+	struct_type_fields_count := s.ir.extra[struct_type.b + 1]
+
+	ast_fields_base := node.a
+	ast_fields_count := node.b
+
+	if u32(ast_fields_count) != u32(struct_type_fields_count) {
+		sema_error(
+			position,
+			"expected %v field(s), got %v",
+			struct_type_fields_count,
+			ast_fields_count,
+		)
+
+		return IR_INVALID
+	}
+
+	for i in 0 ..< struct_type_fields_count {
+		name := s.ir.names[s.ir.extra[struct_type_fields_base + i * 2]]
+		type := s.ir.extra[struct_type_fields_base + 1 + i * 2]
+
+		fields_map[name] = type
+	}
+
+	for i in 0 ..< ast_fields_count {
+		ast_field_name := s.ast.nodes[s.ast.extra[ast_fields_base + i * 2]]
+		ast_field_value := s.ast.extra[ast_fields_base + 1 + i * 2]
+		ast_field_value_position := s.ast.positions[ast_field_value]
+
+		field_name := string(s.ast.strings[ast_field_name.a:][:ast_field_name.b])
+
+		field_type, found := fields_map[field_name]
+
+		if !found {
+			sema_error(
+				position,
+				"'%s' is not a field in %s",
+				field_name,
+				type_to_string_temp(s, struct_type_id),
+			)
+
+			return IR_INVALID
+		}
+
+		field_value := analyze_expr(s, field_type, ast_field_value)
+
+		if field_value == IR_INVALID do return IR_INVALID
+
+		if !check_type_compatibility(s, ast_field_value_position, s.ir.values[field_value].type, field_type) do return IR_INVALID
+
+		fields_map[field_name] = field_value
+	}
+
+	fields_base := Ir_Index(len(s.ir.extra))
+
+	for i in 0 ..< struct_type_fields_count {
+		name := s.ir.names[s.ir.extra[struct_type_fields_base + i * 2]]
+		value := fields_map[name]
+		append(&s.ir.extra, value)
+	}
+
+	return append_value(s, struct_type_id, .Struct, fields_base, struct_type_fields_count)
+
 }
 
 analyze_null :: proc(s: ^Sema, result_type_id: Ir_Index, position: Position) -> Ir_Index {
@@ -3578,6 +3670,8 @@ analyze_while_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool
 
 	s.loop_repeat = header_block_id
 
+	repeated_block_id := s.block + 1
+
 	s.block = IR_INVALID
 
 	assert(s.ast.nodes[node.b].tag == .Block)
@@ -3585,8 +3679,6 @@ analyze_while_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool
 	analyze_block(s, s.ast.nodes[node.b], position) or_return
 
 	append_instruction(s, .Branch, s.loop_repeat, 0)
-
-	repeated_block_id := s.block
 
 	s.block = IR_INVALID
 
@@ -3673,6 +3765,8 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 		s.loop_repeat = header_block_id
 	}
 
+	repeated_block_id := s.block + 1
+
 	s.block = IR_INVALID
 
 	assert(s.ast.nodes[node.b].tag == .Block)
@@ -3680,8 +3774,6 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 	analyze_block(s, s.ast.nodes[node.b], position) or_return
 
 	append_instruction(s, .Branch, s.loop_repeat, 0)
-
-	repeated_block_id := s.block
 
 	s.block = IR_INVALID
 

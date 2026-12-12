@@ -12,6 +12,8 @@ LLVM_Backend :: struct {
 	target:            llvm.TargetRef,
 	target_triple:     cstring,
 	target_machine:    llvm.TargetMachineRef,
+	data_layout:       llvm.TargetDataRef,
+	abi:               Abi_Target,
 	ctx:               llvm.ContextRef,
 	builder:           llvm.BuilderRef,
 	module:            llvm.ModuleRef,
@@ -19,6 +21,7 @@ LLVM_Backend :: struct {
 	globals:           [dynamic]llvm.ValueRef,
 	functions:         [dynamic]llvm.ValueRef,
 	foreign_functions: [dynamic]llvm.ValueRef,
+	foreign_abis:      [dynamic]Abi_Function,
 	blocks:            [dynamic]llvm.BasicBlockRef,
 	cached_types:      map[Ir_Index]llvm.TypeRef,
 	cached_values:     map[Ir_Index]llvm.ValueRef,
@@ -45,9 +48,16 @@ llvm_init :: proc(l: ^LLVM_Backend, name: cstring, ir: ^Ir) {
 		.Default,
 	)
 
+	l.data_layout = llvm.CreateTargetDataLayout(l.target_machine)
+	l.abi = abi_target(l.target_triple)
+
 	l.ctx = llvm.ContextCreate()
 	l.builder = llvm.CreateBuilderInContext(l.ctx)
 	l.module = llvm.ModuleCreateWithNameInContext(name, l.ctx)
+
+	// Set these before compiling any types or generating IR.
+	llvm.SetModuleDataLayout(l.module, l.data_layout)
+	llvm.SetTarget(l.module, l.target_triple)
 
 	l.cached_types = make(map[Ir_Index]llvm.TypeRef, len(l.ir.types))
 	l.cached_values = make(map[Ir_Index]llvm.ValueRef, len(l.ir.values))
@@ -84,7 +94,14 @@ llvm_commit :: proc(l: ^LLVM_Backend, output_file_path: string, link_libraries: 
 
 	command := make([dynamic]string)
 
-	append(&command, "clang", object_file_path, "-o", output_file_path, "-lm" when ODIN_OS != .Windows else "")
+	append(
+		&command,
+		"clang",
+		object_file_path,
+		"-o",
+		output_file_path,
+		"-lm" when ODIN_OS != .Windows else "",
+	)
 
 	for link_library in link_libraries {
 		append(&command, fmt.tprintf("-l%s", link_library))
@@ -111,17 +128,23 @@ llvm_start :: proc(l: ^LLVM_Backend) {
 	}
 
 	for function in l.ir.foreign_functions {
-		llvm_type := llvm_compile_type(l, function.type)
+		abi := abi_lower_function(l, function.type)
 
 		llvm_function := llvm.AddFunction(
 			l.module,
 			strings.clone_to_cstring(function.name.value),
-			llvm_type,
+			abi.type,
 		)
 
 		llvm.SetLinkage(llvm_function, .ExternalLinkage)
 
+		// Attributes must be attached to the declaration as well as call sites.
+		for attr in abi.attrs {
+			llvm.AddAttributeAtIndex(llvm_function, attr.index, attr.attr)
+		}
+
 		append(&l.foreign_functions, llvm_function)
+		append(&l.foreign_abis, abi)
 	}
 
 	for function in l.ir.functions {
@@ -681,7 +704,11 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 		}
 
 	case .Get_Element_Ptr:
-		assert(value_type.tag == .Single_Pointer || value_type.tag == .Multi_Pointer || value_type.tag == .Array)
+		assert(
+			value_type.tag == .Single_Pointer ||
+			value_type.tag == .Multi_Pointer ||
+			value_type.tag == .Array,
+		)
 
 		llvm_index := llvm_compile_value(l, value.b)
 
@@ -722,27 +749,35 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 		assert(l.ir.types[callee_type_id].tag == .Function)
 
 		llvm_callee_type := llvm_compile_type(l, callee_type_id)
-
 		llvm_callee := llvm_compile_value(l, value.a)
 
 		args_data := l.ir.extra[value.b:]
 		arg_count := int(args_data[0])
 
 		args := make([]llvm.ValueRef, arg_count)
+		defer delete(args)
 
 		for i in 0 ..< arg_count {
 			arg_id := args_data[i + 1]
 			args[i] = llvm_compile_value(l, arg_id)
 		}
 
-		llvm_value = llvm.BuildCall2(
-			l.builder,
-			llvm_callee_type,
-			llvm_callee,
-			raw_data(args),
-			u32(arg_count),
-			"",
-		)
+		if callee_value.tag == .Foreign_Function {
+			// Foreign functions use the platform C ABI.
+			abi := l.foreign_abis[callee_value.a]
+
+			llvm_value = abi_call(l, abi, llvm_callee, args)
+		} else {
+			// Internal functions retain the language's native ABI.
+			llvm_value = llvm.BuildCall2(
+				l.builder,
+				llvm_callee_type,
+				llvm_callee,
+				raw_data(args),
+				u32(arg_count),
+				"",
+			)
+		}
 
 	case .String:
 		string_value := llvm.ConstStringInContext2(
@@ -790,11 +825,7 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 
 
 		if all_consts {
-			llvm_value = llvm.ConstNamedStruct(
-				llvm_value_type,
-				raw_data(fields),
-				u32(len(fields)),
-			)
+			llvm_value = llvm.ConstNamedStruct(llvm_value_type, raw_data(fields), u32(len(fields)))
 		} else {
 			agg := llvm.GetPoison(llvm_value_type)
 
@@ -949,4 +980,482 @@ llvm_compile_instruction :: proc(l: ^LLVM_Backend, instruction: Ir_Instruction) 
 	case .Unreachable:
 		llvm.BuildUnreachable(l.builder)
 	}
+}
+
+// C ABI lowering for foreign functions (x86-64: Win64 and System V).
+//
+// LLVM doesn't implement the C ABI for first-class structs: a struct argument is split
+// into one argument per field, while C wants it packed into an integer, in SSE registers
+// or in memory depending on its size and fields. The rules below match what clang emits.
+
+Abi_Target :: enum {
+	None, // unknown target, nothing is lowered
+	Win64,
+	Sys_V,
+}
+
+Abi_Kind :: enum {
+	Direct, // as is
+	Coerce, // struct reinterpreted as one or two register sized scalars
+	Indirect, // struct in memory: pointer to a copy (Win64), byval (System V), sret (return)
+}
+
+Abi_Class :: enum {
+	None,
+	SSE,
+	Integer,
+}
+
+Abi_Arg :: struct {
+	kind:      Abi_Kind,
+	type:      llvm.TypeRef, // as the IR sees it
+	scalars:   [2]llvm.TypeRef, // .Coerce: one per eightbyte
+	pieces:    int, // .Coerce: how many scalars are used
+	packed:    llvm.TypeRef, // .Coerce: the scalars as a single value
+	extension: cstring, // .Direct: "zeroext" / "signext"
+}
+
+Abi_Attr :: struct {
+	index: u32, // 0 = return value, 1.. = parameters
+	attr:  llvm.AttributeRef,
+}
+
+Abi_Function :: struct {
+	type:   llvm.TypeRef, // lowered function type
+	ret:    Abi_Arg,
+	params: []Abi_Arg,
+	attrs:  [dynamic]Abi_Attr, // applied to the declaration and to every call
+}
+
+// Argument registers still free (System V)
+Abi_Regs :: struct {
+	ints: int,
+	sses: int,
+}
+
+abi_target :: proc(triple: cstring) -> Abi_Target {
+	name := string(triple)
+
+	if !strings.has_prefix(name, "x86_64") {
+		return .None
+	}
+
+	if strings.contains(name, "windows") || strings.contains(name, "mingw") {
+		return .Win64
+	}
+
+	return .Sys_V
+}
+
+abi_enum_attr :: proc(l: ^LLVM_Backend, name: cstring) -> llvm.AttributeRef {
+	kind := llvm.GetEnumAttributeKindForName(name, c.size_t(len(name)))
+
+	return llvm.CreateEnumAttribute(l.ctx, kind, 0)
+}
+
+abi_type_attr :: proc(l: ^LLVM_Backend, name: cstring, attr_type: llvm.TypeRef) -> llvm.AttributeRef {
+	kind := llvm.GetEnumAttributeKindForName(name, c.size_t(len(name)))
+
+	return llvm.CreateTypeAttribute(l.ctx, kind, attr_type)
+}
+
+abi_merge :: proc(classes: ^[2]Abi_Class, offset: u64, class: Abi_Class) {
+	index := offset / 8
+
+	// INTEGER wins over SSE
+	if index < 2 && class > classes[index] {
+		classes[index] = class
+	}
+}
+
+// Classifies the eightbytes of a struct by walking its scalar leaves (System V)
+abi_classify :: proc(l: ^LLVM_Backend, type_id: Ir_Index, offset: u64, classes: ^[2]Abi_Class) {
+	type := l.ir.types[type_id]
+
+	#partial switch type.tag {
+	case .Struct:
+		llvm_type := llvm_compile_type(l, type_id)
+
+		fields_base := l.ir.extra[type.b]
+		fields_count := l.ir.extra[type.b + 1]
+
+		for i in 0 ..< fields_count {
+			field_offset := u64(llvm.OffsetOfElement(l.data_layout, llvm_type, u32(i)))
+
+			abi_classify(l, l.ir.extra[fields_base + 1 + i * 2], offset + field_offset, classes)
+		}
+
+	case .Array:
+		element_size := u64(llvm.ABISizeOfType(l.data_layout, llvm_compile_type(l, type.a)))
+
+		for i in 0 ..< u64(type.b) {
+			abi_classify(l, type.a, offset + i * element_size, classes)
+		}
+
+	case .Slice:
+		abi_merge(classes, offset, .Integer)
+		abi_merge(classes, offset + 8, .Integer)
+
+	case .Float:
+		abi_merge(classes, offset, .SSE)
+
+	case:
+		abi_merge(classes, offset, .Integer)
+	}
+}
+
+abi_lower_struct :: proc(l: ^LLVM_Backend, type_id: Ir_Index, regs: ^Abi_Regs, arg: ^Abi_Arg) {
+	size := u64(llvm.ABISizeOfType(l.data_layout, arg.type))
+
+	if size == 0 {
+		return
+	}
+
+	if l.abi == .Win64 {
+		// 1, 2, 4 and 8 byte structs travel as an integer of that size, anything else by pointer
+		switch size {
+		case 1, 2, 4, 8:
+			arg.kind = .Coerce
+			arg.pieces = 1
+			arg.scalars[0] = llvm.IntTypeInContext(l.ctx, u32(size * 8))
+			arg.packed = arg.scalars[0]
+		case:
+			arg.kind = .Indirect
+		}
+
+		return
+	}
+
+	// System V: a struct goes either entirely in registers or entirely in memory
+	pieces := int((size + 7) / 8)
+
+	classes: [2]Abi_Class
+
+	in_registers := pieces <= 2
+
+	if in_registers {
+		abi_classify(l, type_id, 0, &classes)
+
+		ints, sses := 0, 0
+
+		for class in classes[:pieces] {
+			if class == .SSE {
+				sses += 1
+			} else {
+				ints += 1
+			}
+		}
+
+		in_registers = ints <= regs.ints && sses <= regs.sses
+
+		if in_registers {
+			regs.ints -= ints
+			regs.sses -= sses
+		}
+	}
+
+	if !in_registers {
+		arg.kind = .Indirect
+		return
+	}
+
+	for class, i in classes[:pieces] {
+		bytes := min(size - u64(i) * 8, 8)
+
+		switch {
+		case class == .SSE && bytes > 4:
+			arg.scalars[i] = llvm.DoubleTypeInContext(l.ctx)
+
+		case class == .SSE:
+			arg.scalars[i] = llvm.FloatTypeInContext(l.ctx)
+
+		case:
+			bits: u32 = 8
+
+			if bytes > 4 {
+				bits = 64
+			} else if bytes > 2 {
+				bits = 32
+			} else if bytes > 1 {
+				bits = 16
+			}
+
+			arg.scalars[i] = llvm.IntTypeInContext(l.ctx, bits)
+		}
+	}
+
+	arg.kind = .Coerce
+	arg.pieces = pieces
+	arg.packed =
+		pieces == 1 ? arg.scalars[0] : llvm.StructTypeInContext(l.ctx, &arg.scalars[0], 2, 0)
+}
+
+abi_lower_type :: proc(l: ^LLVM_Backend, type_id: Ir_Index, regs: ^Abi_Regs) -> (arg: Abi_Arg) {
+	type := l.ir.types[type_id]
+
+	arg.type = llvm_compile_type(l, type_id)
+
+	#partial switch type.tag {
+	case .Struct:
+		if l.abi != .None {
+			abi_lower_struct(l, type_id, regs, &arg)
+		}
+
+	case .Float:
+		regs.sses -= 1
+
+	case .Slice:
+		regs.ints -= 2
+
+	case .Bool:
+		arg.extension = "zeroext"
+		regs.ints -= 1
+
+	case .Signed_Int:
+		if type.a < 32 && l.abi != .Win64 {
+			arg.extension = "signext"
+		}
+
+		regs.ints -= 1
+
+	case .Unsigned_Int:
+		if type.a < 32 && l.abi != .Win64 {
+			arg.extension = "zeroext"
+		}
+
+		regs.ints -= 1
+
+	case .Single_Pointer, .Multi_Pointer:
+		regs.ints -= 1
+	}
+
+	return
+}
+
+abi_lower_function :: proc(l: ^LLVM_Backend, type_id: Ir_Index) -> (abi: Abi_Function) {
+	type := l.ir.types[type_id]
+
+	pointer := llvm.PointerTypeInContext(l.ctx, 0)
+
+	llvm_params: [dynamic]llvm.TypeRef
+	defer delete(llvm_params)
+
+	// a returned struct comes back in at most RAX:RDX or XMM0:XMM1
+	return_regs := Abi_Regs{2, 2}
+
+	abi.ret = abi_lower_type(l, type.b, &return_regs)
+
+	return_type := abi.ret.type
+
+	regs := Abi_Regs{6, 8}
+
+	switch abi.ret.kind {
+	case .Direct:
+		if abi.ret.extension != nil {
+			append(&abi.attrs, Abi_Attr{0, abi_enum_attr(l, abi.ret.extension)})
+		}
+
+	case .Coerce:
+		return_type = abi.ret.packed
+
+	case .Indirect:
+		// hidden first parameter: pointer to the caller's return slot
+		return_type = llvm.VoidTypeInContext(l.ctx)
+
+		append(&llvm_params, pointer)
+		append(&abi.attrs, Abi_Attr{1, abi_type_attr(l, "sret", abi.ret.type)})
+
+		regs.ints -= 1
+	}
+
+	param_count := int(l.ir.extra[type.a])
+
+	abi.params = make([]Abi_Arg, param_count)
+
+	for i in 0 ..< param_count {
+		param := abi_lower_type(l, l.ir.extra[type.a + 1 + Ir_Index(i)], &regs)
+
+		abi.params[i] = param
+
+		switch param.kind {
+		case .Direct:
+			append(&llvm_params, param.type)
+
+			if param.extension != nil {
+				append(
+					&abi.attrs,
+					Abi_Attr{u32(len(llvm_params)), abi_enum_attr(l, param.extension)},
+				)
+			}
+
+		case .Coerce:
+			for scalar in param.scalars[:param.pieces] {
+				append(&llvm_params, scalar)
+			}
+
+		case .Indirect:
+			append(&llvm_params, pointer)
+
+			// System V copies the struct onto the stack, Win64 passes a pointer to a copy
+			if l.abi == .Sys_V {
+				append(
+					&abi.attrs,
+					Abi_Attr{u32(len(llvm_params)), abi_type_attr(l, "byval", param.type)},
+				)
+			}
+		}
+	}
+
+	abi.type = llvm.FunctionType(return_type, raw_data(llvm_params), u32(len(llvm_params)), 0)
+
+	return
+}
+
+// Entry block alloca, aligned for both the type it holds and the type it is accessed as
+abi_slot :: proc(l: ^LLVM_Backend, slot_type, access_type: llvm.TypeRef) -> llvm.ValueRef {
+	ip := llvm.GetInsertBlock(l.builder)
+
+	entry := llvm.GetEntryBasicBlock(l.function)
+	first := llvm.GetFirstInstruction(entry)
+
+	if first != nil {
+		llvm.PositionBuilderBefore(l.builder, first)
+	} else {
+		llvm.PositionBuilderAtEnd(l.builder, entry)
+	}
+
+	slot := llvm.BuildAlloca(l.builder, slot_type, "")
+
+	llvm.SetAlignment(
+		slot,
+		max(
+			llvm.ABIAlignmentOfType(l.data_layout, slot_type),
+			llvm.ABIAlignmentOfType(l.data_layout, access_type),
+		),
+	)
+
+	llvm.PositionBuilderAtEnd(l.builder, ip)
+
+	return slot
+}
+
+abi_call :: proc(
+    l: ^LLVM_Backend,
+    abi: Abi_Function,
+    callee: llvm.ValueRef,
+    args: []llvm.ValueRef,
+) -> llvm.ValueRef {
+    lowered: [dynamic]llvm.ValueRef
+    defer delete(lowered)
+
+    return_slot: llvm.ValueRef
+
+    if abi.ret.kind == .Indirect {
+        return_slot = abi_slot(
+            l,
+            abi.ret.type,
+            abi.ret.type,
+        )
+
+        append(&lowered, return_slot)
+    }
+
+    for param, i in abi.params {
+        switch param.kind {
+        case .Direct:
+            append(&lowered, args[i])
+
+        case .Coerce:
+            // Allocate storage for the original aggregate.
+            slot := abi_slot(
+                l,
+                param.type,
+                param.packed,
+            )
+
+            llvm.BuildStore(l.builder, args[i], slot)
+
+            // Read its representation using the ABI coercion type.
+            packed := llvm.BuildLoad2(
+                l.builder,
+                param.packed,
+                slot,
+                "",
+            )
+
+            if param.pieces == 1 {
+                append(&lowered, packed)
+            } else {
+                append(
+                    &lowered,
+                    llvm.BuildExtractValue(l.builder, packed, 0, ""),
+                )
+
+                append(
+                    &lowered,
+                    llvm.BuildExtractValue(l.builder, packed, 1, ""),
+                )
+            }
+
+        case .Indirect:
+            slot := abi_slot(
+                l,
+                param.type,
+                param.type,
+            )
+
+            llvm.BuildStore(l.builder, args[i], slot)
+
+            append(&lowered, slot)
+        }
+    }
+
+    call := llvm.BuildCall2(
+        l.builder,
+        abi.type,
+        callee,
+        raw_data(lowered),
+        u32(len(lowered)),
+        "",
+    )
+
+    for attr in abi.attrs {
+        llvm.AddCallSiteAttribute(
+            call,
+            attr.index,
+            attr.attr,
+        )
+    }
+
+    result := call
+
+    switch abi.ret.kind {
+    case .Direct:
+
+    case .Coerce:
+        slot := abi_slot(
+            l,
+            abi.ret.type,
+            abi.ret.packed,
+        )
+
+        llvm.BuildStore(l.builder, call, slot)
+
+        result = llvm.BuildLoad2(
+            l.builder,
+            abi.ret.type,
+            slot,
+            "",
+        )
+
+    case .Indirect:
+        result = llvm.BuildLoad2(
+            l.builder,
+            abi.ret.type,
+            return_slot,
+            "",
+        )
+    }
+
+    return result
 }

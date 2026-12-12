@@ -17,6 +17,8 @@ Ast_Node_Tag :: enum {
 	Slice,
 	// a is an index into the struct type, is an index into pair (base, count), and the array contains pairs of (name, value)
 	Struct,
+	// a is base and b is count and the array contains pairs of (name, value)
+	Untyped_Struct,
 	// a is the bit width
 	Unsigned_Int_Type,
 	Signed_Int_Type,
