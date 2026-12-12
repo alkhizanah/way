@@ -1752,8 +1752,6 @@ unify_binary_types :: proc(
 		return lhs_type_id, rhs_type_id, true
 	}
 
-	if !check_type_compatibility(s, position, lhs_type_id, rhs_type_id) do return {}, {}, false
-
 	return lhs_type_id, rhs_type_id, true
 }
 
@@ -1764,31 +1762,25 @@ analyze_arithmetic_operation :: proc(
 	position: Position,
 	op_tag: Ir_Value_Tag,
 ) -> Ir_Index {
-	if result_type_id != IR_INVALID {
-		result_type := s.ir.types[result_type_id]
+	first_type_hint := IR_INVALID
 
-		if !is_int_type(result_type) && !is_float_type(result_type) {
-			sema_error(
-				position,
-				"did not expect a number, expected '%s'",
-				type_to_string_temp(s, result_type_id),
-			)
-
-			return IR_INVALID
-		}
+	if result_type_id != IR_INVALID && (is_int_type(s.ir.types[result_type_id]) || is_float_type(s.ir.types[result_type_id])) {
+		first_type_hint = result_type_id
 	}
 
-	lhs_id := analyze_expr(s, result_type_id, node.a)
-	rhs_id := analyze_expr(s, result_type_id, node.b)
+	lhs_id := analyze_expr(s, first_type_hint, node.a)
 
-	if lhs_id == IR_INVALID || rhs_id == IR_INVALID do return IR_INVALID
+	if lhs_id == IR_INVALID do return IR_INVALID
+
+	rhs_id := analyze_expr(s, s.ir.values[lhs_id].type, node.b)
+
+	if rhs_id == IR_INVALID do return IR_INVALID
 
 	lhs_type_id, rhs_type_id, ok := unify_binary_types(s, position, &lhs_id, &rhs_id)
 
 	if !ok do return IR_INVALID
 
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, lhs_type_id, result_type_id) do return IR_INVALID
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, rhs_type_id, result_type_id) do return IR_INVALID
+	if !check_type_compatibility(s, position, rhs_type_id, lhs_type_id) do return IR_INVALID
 
 	lhs_type := s.ir.types[lhs_type_id]
 	rhs_type := s.ir.types[rhs_type_id]
@@ -1821,31 +1813,25 @@ analyze_bitwise_operation :: proc(
 	position: Position,
 	op_tag: Ir_Value_Tag,
 ) -> Ir_Index {
-	if result_type_id != IR_INVALID {
-		result_type := s.ir.types[result_type_id]
+	first_type_hint := IR_INVALID
 
-		if !is_int_type(result_type) {
-			sema_error(
-				position,
-				"did not expect an integer, expected '%s'",
-				type_to_string_temp(s, result_type_id),
-			)
-
-			return IR_INVALID
-		}
+	if result_type_id != IR_INVALID && is_int_type(s.ir.types[result_type_id]) {
+		first_type_hint = result_type_id
 	}
 
-	lhs_id := analyze_expr(s, result_type_id, node.a)
-	rhs_id := analyze_expr(s, result_type_id, node.b)
+	lhs_id := analyze_expr(s, first_type_hint, node.a)
 
-	if lhs_id == IR_INVALID || rhs_id == IR_INVALID do return IR_INVALID
+	if lhs_id == IR_INVALID do return IR_INVALID
+
+	rhs_id := analyze_expr(s, s.ir.values[lhs_id].type, node.b)
+
+	if rhs_id == IR_INVALID do return IR_INVALID
 
 	lhs_type_id, rhs_type_id, ok := unify_binary_types(s, position, &lhs_id, &rhs_id)
 
 	if !ok do return IR_INVALID
 
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, lhs_type_id, result_type_id) do return IR_INVALID
-	if result_type_id != IR_INVALID && !check_type_compatibility(s, position, rhs_type_id, result_type_id) do return IR_INVALID
+	if !check_type_compatibility(s, position, rhs_type_id, lhs_type_id) do return IR_INVALID
 
 	lhs_type := s.ir.types[lhs_type_id]
 	rhs_type := s.ir.types[rhs_type_id]
@@ -1865,7 +1851,6 @@ analyze_bitwise_operation :: proc(
 	return append_value(s, lhs_type_id, op_tag, lhs_id, rhs_id)
 }
 
-
 analyze_equality_operation :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -1873,26 +1858,15 @@ analyze_equality_operation :: proc(
 	position: Position,
 	op_tag: Ir_Value_Tag,
 ) -> Ir_Index {
-	if result_type_id != IR_INVALID {
-		result_type := s.ir.types[result_type_id]
-
-		if result_type.tag != .Bool {
-			sema_error(
-				position,
-				"did not expect a boolean, expected '%s'",
-				type_to_string_temp(s, result_type_id),
-			)
-
-			return IR_INVALID
-		}
-	}
-
 	bool_type := intern_type(s, .Bool, 0, 0)
 
 	lhs_id := analyze_expr(s, IR_INVALID, node.a)
+
+	if lhs_id == IR_INVALID do return IR_INVALID
+
 	rhs_id := analyze_expr(s, IR_INVALID, node.b)
 
-	if lhs_id == IR_INVALID || rhs_id == IR_INVALID do return IR_INVALID
+	if rhs_id == IR_INVALID do return IR_INVALID
 
 	lhs_type_id, rhs_type_id, ok := unify_binary_types(s, position, &lhs_id, &rhs_id)
 
@@ -1951,26 +1925,15 @@ analyze_ordering_operation :: proc(
 	position: Position,
 	op_tag: Ir_Value_Tag,
 ) -> Ir_Index {
-	if result_type_id != IR_INVALID {
-		result_type := s.ir.types[result_type_id]
-
-		if result_type.tag != .Bool {
-			sema_error(
-				position,
-				"did not expect a boolean, expected '%s'",
-				type_to_string_temp(s, result_type_id),
-			)
-
-			return IR_INVALID
-		}
-	}
-
 	bool_type := intern_type(s, .Bool, 0, 0)
 
 	lhs_id := analyze_expr(s, IR_INVALID, node.a)
+
+	if lhs_id == IR_INVALID do return IR_INVALID
+
 	rhs_id := analyze_expr(s, IR_INVALID, node.b)
 
-	if lhs_id == IR_INVALID || rhs_id == IR_INVALID do return IR_INVALID
+	if rhs_id == IR_INVALID do return IR_INVALID
 
 	lhs_type_id, rhs_type_id, ok := unify_binary_types(s, position, &lhs_id, &rhs_id)
 
@@ -2557,7 +2520,7 @@ analyze_field_access :: proc(
 
 		if child_type.tag == .Struct {
 			return analyze_struct_field_access(s, position, target_value_id, child_type_id, field)
-		} else if child_type.tag == .Slice {
+		} else if child_type.tag == .Slice || child_type.tag == .Array {
 			target_value_id = append_value(s, child_type_id, .Load, target_value_id, 0)
 			target_type_id = child_type_id
 			target_type = child_type
@@ -2597,6 +2560,23 @@ analyze_field_access :: proc(
 				"%s has only two fields: len and ptr",
 				type_to_string_temp(s, target_type_id),
 			)
+			return IR_INVALID
+		}
+	} else if target_type.tag == .Array {
+		switch field {
+		case "len":
+			return append_int_value(
+				s,
+				intern_type(s, .Signed_Int, 64, 0),
+				u64(target_type.b)
+			)
+		case:
+			sema_error(
+				position,
+				"%s has only one field: len",
+				type_to_string_temp(s, target_type_id),
+			)
+
 			return IR_INVALID
 		}
 	} else if target_type.tag == .Struct {
