@@ -1,0 +1,111 @@
+// Windows Instructions:
+//  Copy raylib.lib into here, and run this:
+//      odin compile raylib.way -l raylib -l user32 -l gdi32 -l shell32 -l winmm -l opengl32
+
+// RLAPI void InitWindow(int width, int height, const char *title);  // Initialize window and OpenGL context
+InitWindow :: fn (s32, s32, [*]u8) => foreign;
+
+// RLAPI bool WindowShouldClose(void);                                // Check if window should close
+WindowShouldClose :: fn () -> bool => foreign;
+
+// RLAPI void BeginDrawing(void);                                     // Begin drawing
+BeginDrawing :: fn () => foreign;
+
+// RLAPI void EndDrawing(void);                                       // End drawing
+EndDrawing :: fn () => foreign;
+
+// RLAPI void CloseWindow(void);                                     // Close window and unload OpenGL context
+CloseWindow :: fn () => foreign;
+
+// RLAPI void ClearBackground(Color color);                           // Clear background with color
+ClearBackground :: fn (Color) => foreign;
+
+// RLAPI void DrawText(const char *text, int posX, int posY, int fontSize, Color color);  // Draw text
+DrawText :: fn ([*]u8, s32, s32, s32, Color) => foreign;
+
+// RLAPI void DrawRectangle(int posX, int posY, int width, int height, Color color);                        // Draw a color-filled rectangle
+DrawRectangle :: fn (s32, s32, s32, s32, Color) => foreign;
+
+// RLAPI int GetRandomValue(int min, int max);             // Get a random value between min and max (both included)
+GetRandomValue :: fn (s32, s32) -> s32 => foreign;
+
+// RLAPI void SetConfigFlags(unsigned int flags);                  // Set init configuration flags (view FLAGS)
+SetConfigFlags :: fn (u32) => foreign;
+
+// RLAPI int GetScreenWidth(void);
+GetScreenWidth :: fn () -> s32 => foreign;
+
+// RLAPI int GetScreenHeight(void);
+GetScreenHeight :: fn () -> s32 => foreign;
+
+Color :: struct {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+BLACK :: Color.{ .r = 0, .g = 0, .b = 0, .a = 255 }
+RED :: Color.{ .r = 255, .g = 0, .b = 0, .a = 255 }
+WHITE :: Color.{ .r = 255, .g = 255, .b = 255, .a = 255 }
+
+Particle :: struct {
+    x : f64,
+    y : f64,
+}
+
+particles : [1000]Particle;
+
+main :: fn () -> s32 {
+    SetConfigFlags(0x4);
+
+    InitWindow(800, 600, "Way");
+
+    for i := 0; i < particles.len; i += 1 {
+        particle := &particles[i];
+
+        particle.x = f64(GetRandomValue(0, 800));
+        particle.y = f64(GetRandomValue(0, 600));
+    }
+
+    while (!WindowShouldClose()) {
+        BeginDrawing();
+
+        ClearBackground(BLACK);
+
+        for i := 0; i < particles.len; i += 1 {
+            particle := &particles[i];
+
+            DrawRectangle(s32(particle.x), s32(particle.y), 10, 10, WHITE);
+
+            if GetRandomValue(0, 10) == 0 {
+                particle.x += 10;
+            } else if GetRandomValue(0, 10) == 0 {
+                particle.y += 10;
+            }
+
+            if particle.x > f64(GetScreenWidth()) {
+                particle.x = 0.0;
+            }
+
+            if particle.x < 0.0 {
+                particle.x = 0.0;
+            }
+
+            if particle.y > f64(GetScreenHeight()) {
+                particle.y = 0.0;
+            }
+
+            if particle.y < 0.0 {
+                particle.y = 0.0;
+            }
+
+        }
+
+        EndDrawing();
+    }
+
+    CloseWindow();
+
+    return 0;
+}
