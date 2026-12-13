@@ -1,0 +1,25 @@
+Type :: enum {
+    Signed_Int,
+    Unsigned_Int,
+    Float,
+}
+
+printf :: fn ([*]u8) => foreign;
+
+print_type :: fn (type : Type) {
+    if type == .Signed_Int {
+        printf("Signed_Int");
+    } else if type == .Unsigned_Int {
+        printf("Unsigned_Int");
+    } else if type == .Float {
+        printf("Float");
+    }
+}
+
+main :: fn () -> s32 {
+    t := Type.Unsigned_Int;
+
+    print_type(t);
+
+    return 0;
+}

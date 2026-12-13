@@ -74,6 +74,7 @@ Token_Tag :: enum {
 	Void,
 	Null,
 	Struct,
+	Enum,
 	Break,
 	Continue,
 	Return,
@@ -135,6 +136,7 @@ token_tag_string := [Token_Tag]string {
 	.Bool               = "bool",
 	.Void               = "void",
 	.Struct             = "struct",
+	.Enum				= "enum",
 	.Null               = "null",
 	.Break              = "break",
 	.Continue           = "continue",
@@ -326,6 +328,8 @@ next_token :: proc(l: ^Lexer) -> (token: Token) {
 			token.tag = .Void
 		case "struct":
 			token.tag = .Struct
+		case "enum":
+			token.tag = .Enum
 		case "null":
 			token.tag = .Null
 		case "break":

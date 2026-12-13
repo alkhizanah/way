@@ -159,6 +159,33 @@ type_to_string :: proc(s: ^Sema, type_id: Ir_Index, builder: ^strings.Builder) {
 			strings.write_string(builder, "}")
 		}
 
+	case .Enum:
+		if type.a != IR_INVALID {
+			fmt.sbprintf(builder, "<enum '%s'>", s.ir.names[type.a])
+		} else {
+			strings.write_string(builder, "enum")
+
+			backing_type := s.ir.extra[type.b + 0]
+			fields_base := s.ir.extra[type.b + 1]
+			fields_count := s.ir.extra[type.b + 2]
+
+			type_to_string(s, backing_type, builder)
+
+			strings.write_string(builder, "{")
+
+			for i in 0 ..< fields_count {
+				name := s.ir.names[s.ir.extra[fields_base + 0 + i * 2]]
+
+				fmt.sbprint(builder, name)
+
+				if fields_count > 0 && i != fields_count - 1 {
+					fmt.sbprint(builder, ", ")
+				}
+			}
+
+			strings.write_string(builder, "}")
+		}
+
 	case .Slice:
 		strings.write_string(builder, "[]")
 		type_to_string(s, type.a, builder)
@@ -694,6 +721,9 @@ analyze_expr :: proc(
 	case .Untyped_Struct:
 		return analyze_untyped_struct(s, result_type, node, position)
 
+	case .Untyped_Enum_Variant:
+		return analyze_untyped_enum_variant(s, result_type, node, position)
+
 	case .Null:
 		return analyze_null(s, result_type, position)
 
@@ -808,6 +838,9 @@ analyze_expr :: proc(
 	case .Struct_Type:
 		return analyze_struct_type(s, result_type, node, position, name)
 
+	case .Enum_Type:
+		return analyze_enum_type(s, result_type, node, position, name)
+
 	case .Subscript:
 		return analyze_subscript(s, result_type, node, position)
 
@@ -870,9 +903,7 @@ analyze_identifier :: proc(
 						return IR_INVALID
 					}
 
-					local_value.type = result_type_id
-
-					return append_value_with_struct(s, local_value)
+					return append_value(s, result_type_id, .Cast, local.value, 0)
 				}
 			}
 
@@ -914,9 +945,7 @@ analyze_identifier :: proc(
 					return IR_INVALID
 				}
 
-				actual_value.type = result_type_id
-
-				return append_value_with_struct(s, actual_value)
+				return append_value(s, result_type_id, .Cast, actual_value_id, 0)
 			}
 		}
 
@@ -1323,7 +1352,10 @@ analyze_untyped_struct :: proc(
 	position: Position,
 ) -> Ir_Index {
 	if result_type_id == IR_INVALID {
-		sema_error(position, "could not infer struct type, you must provide a type hint or use a struct literal `T.{}`")
+		sema_error(
+			position,
+			"could not infer struct type, you must provide a type hint or use a struct literal `T.{}`",
+		)
 
 		return IR_INVALID
 	}
@@ -1333,7 +1365,11 @@ analyze_untyped_struct :: proc(
 	struct_type := s.ir.types[struct_type_id]
 
 	if struct_type.tag != .Struct {
-		sema_error(position, "inferred type is not a struct type, it was '%s'", type_to_string_temp(s, result_type_id))
+		sema_error(
+			position,
+			"inferred type is not a struct type, it was '%s'",
+			type_to_string_temp(s, result_type_id),
+		)
 
 		return IR_INVALID
 	}
@@ -1403,6 +1439,44 @@ analyze_untyped_struct :: proc(
 
 	return append_value(s, struct_type_id, .Struct, fields_base, struct_type_fields_count)
 
+}
+
+analyze_untyped_enum_variant :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+) -> Ir_Index {
+	if result_type_id == IR_INVALID {
+		sema_error(
+			position,
+			"could not infer enum type, you must provide a type hint or use an enum literal `T.V`",
+		)
+
+		return IR_INVALID
+	}
+
+	enum_type_id := result_type_id
+
+	enum_type := s.ir.types[enum_type_id]
+
+	if enum_type.tag != .Enum {
+		sema_error(
+			position,
+			"inferred type is not an enum type, it was '%s'",
+			type_to_string_temp(s, result_type_id),
+		)
+
+		return IR_INVALID
+	}
+
+	name := string(s.ast.strings[node.a:][:node.b])
+
+	element_index, element_value := find_enum_element(s, enum_type_id, name, position)
+
+	if element_index == IR_INVALID do return IR_INVALID
+
+	return append_value(s, enum_type_id, .Cast, element_value, 0)
 }
 
 analyze_null :: proc(s: ^Sema, result_type_id: Ir_Index, position: Position) -> Ir_Index {
@@ -1570,7 +1644,9 @@ analyze_reference :: proc(
 
 		pointer_value := s.ir.values[pointer_value_id]
 
-		if result_type_id != IR_INVALID && s.ir.types[target_value.type].tag == .Array && s.ir.types[result_type_id].tag == .Multi_Pointer {
+		if result_type_id != IR_INVALID &&
+		   s.ir.types[target_value.type].tag == .Array &&
+		   s.ir.types[result_type_id].tag == .Multi_Pointer {
 			return append_value(
 				s,
 				intern_type(s, .Multi_Pointer, s.ir.types[target_value.type].a, 0),
@@ -1723,7 +1799,7 @@ unify_binary_types :: proc(
 
 		lhs.type = rhs_type_id
 
-		lhs_id^ = append_value_with_struct(s, lhs)
+		lhs_id^ = append_value(s, rhs_type_id, .Cast, lhs_id^, 0)
 
 		return rhs_type_id, rhs_type_id, true
 	} else if is_untyped_type(rhs_type) && !is_untyped_type(lhs_type) {
@@ -1731,7 +1807,7 @@ unify_binary_types :: proc(
 
 		rhs.type = lhs_type_id
 
-		rhs_id^ = append_value_with_struct(s, rhs)
+		rhs_id^ = append_value(s, lhs_type_id, .Cast, rhs_id^, 0)
 
 		return lhs_type_id, lhs_type_id, true
 	} else if is_untyped_type(lhs_type) && is_untyped_type(rhs_type) {
@@ -1764,7 +1840,8 @@ analyze_arithmetic_operation :: proc(
 ) -> Ir_Index {
 	first_type_hint := IR_INVALID
 
-	if result_type_id != IR_INVALID && (is_int_type(s.ir.types[result_type_id]) || is_float_type(s.ir.types[result_type_id])) {
+	if result_type_id != IR_INVALID &&
+	   (is_int_type(s.ir.types[result_type_id]) || is_float_type(s.ir.types[result_type_id])) {
 		first_type_hint = result_type_id
 	}
 
@@ -1864,7 +1941,7 @@ analyze_equality_operation :: proc(
 
 	if lhs_id == IR_INVALID do return IR_INVALID
 
-	rhs_id := analyze_expr(s, IR_INVALID, node.b)
+	rhs_id := analyze_expr(s, s.ir.values[lhs_id].type, node.b)
 
 	if rhs_id == IR_INVALID do return IR_INVALID
 
@@ -1879,6 +1956,7 @@ analyze_equality_operation :: proc(
 		switch (type.tag) {
 		case .Unsigned_Int,
 		     .Signed_Int,
+		     .Enum,
 		     .Untyped_Int,
 		     .Untyped_Float,
 		     .Float,
@@ -1931,7 +2009,7 @@ analyze_ordering_operation :: proc(
 
 	if lhs_id == IR_INVALID do return IR_INVALID
 
-	rhs_id := analyze_expr(s, IR_INVALID, node.b)
+	rhs_id := analyze_expr(s, s.ir.values[lhs_id].type, node.b)
 
 	if rhs_id == IR_INVALID do return IR_INVALID
 
@@ -2116,6 +2194,216 @@ analyze_struct_type :: proc(
 	i := Ir_Index(len(s.ir.types))
 
 	append(&s.ir.types, Ir_Type{tag = .Struct, a = name_id, b = b})
+
+	return append_value(s, type_meta, .Type, i, 0)
+}
+
+evaluate_integer :: proc(s: ^Sema, value_id: Ir_Index) -> i64 {
+	value := s.ir.values[value_id]
+
+	#partial switch value.tag {
+	case .Int:
+		return i64(extract_int_value(value))
+
+	case .Negate:
+		return -evaluate_integer(s, value.a)
+
+	case .Bit_Not:
+		return ~evaluate_integer(s, value.a)
+
+	case .Add:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs + rhs
+
+	case .Sub:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs - rhs
+
+	case .Mod:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs * rhs
+
+	case .Mul:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs * rhs
+
+	case .Div:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs / rhs
+
+	case .Bit_Or:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs | rhs
+
+	case .Bit_Xor:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs ~ rhs
+
+	case .Bit_And:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs & rhs
+
+	case .Bit_Shl:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs << u64(rhs)
+
+	case .Bit_Shr:
+		lhs := evaluate_integer(s, value.a)
+		rhs := evaluate_integer(s, value.b)
+		return lhs >> u64(rhs)
+
+	case:
+		unreachable()
+	}
+}
+
+make_int_type_in_range :: proc(s: ^Sema, min_index: i64, max_index: i64) -> Ir_Index {
+	assert(min_index <= max_index)
+
+	signed := min_index < 0
+	bits: u32
+
+	if signed {
+		switch {
+		case min_index >= i64(min(i8)) && max_index <= i64(max(i8)):
+			bits = 8
+		case min_index >= i64(min(i16)) && max_index <= i64(max(i16)):
+			bits = 16
+		case min_index >= i64(min(i32)) && max_index <= i64(max(i32)):
+			bits = 32
+		case:
+			bits = 64
+		}
+	} else {
+		switch {
+		case max_index <= i64(max(u8)):
+			bits = 8
+		case max_index <= i64(max(u16)):
+			bits = 16
+		case max_index <= i64(max(u32)):
+			bits = 32
+		case:
+			bits = 64
+		}
+	}
+
+	return intern_type(s, signed ? .Signed_Int : .Unsigned_Int, Ir_Index(bits), 0)
+}
+
+analyze_enum_type :: proc(
+	s: ^Sema,
+	result_type_id: Ir_Index,
+	node: Ast_Node,
+	position: Position,
+	name: Maybe(string),
+) -> Ir_Index {
+	type_meta := intern_type(s, .Type, 0, 0)
+
+	untyped_int := intern_type(s, .Untyped_Int, 0, 0)
+
+	name_id := IR_INVALID
+
+	if name != nil {
+		name_id = Ir_Index(len(s.ir.names))
+
+		append(&s.ir.names, name.(string))
+	}
+
+	fields := make([dynamic]Ir_Index)
+
+	defer delete(fields)
+
+	ast_fields_base := node.a
+	ast_fields_count := node.b
+
+	last_index: i64 = 0
+
+	max_index: i64 = 0
+	min_index: i64 = 0
+
+	for i in 0 ..< ast_fields_count {
+		ast_field_name := s.ast.nodes[s.ast.extra[ast_fields_base + i * 2]]
+		ast_field_value := s.ast.extra[ast_fields_base + 1 + i * 2]
+
+		field_value_id := IR_INVALID
+
+		if ast_field_value != AST_INVALID {
+			ast_field_value_position := s.ast.positions[ast_field_value]
+
+			field_value_id = analyze_expr(s, IR_INVALID, ast_field_value)
+
+			if field_value_id == IR_INVALID do return IR_INVALID
+
+			field_type_id := s.ir.values[field_value_id].type
+
+			field_type := s.ir.types[field_type_id]
+
+			if !is_int_type(field_type) {
+				sema_error(
+					ast_field_value_position,
+					"enum fields must be integers, got a field of type '%s'",
+					type_to_string_temp(s, field_type_id),
+				)
+
+				return IR_INVALID
+			}
+
+			if !is_const_value(s, field_value_id) {
+				sema_error(ast_field_value_position, "enum fields must be compile-time known")
+
+				return IR_INVALID
+			}
+
+			last_index = evaluate_integer(s, field_value_id)
+		} else {
+			last_index += 1
+
+			field_value_id = append_int_value(s, untyped_int, u64(abs(last_index)))
+
+			if last_index < 0 {
+				field_value_id = append_value(s, untyped_int, .Negate, field_value_id, 0)
+			}
+		}
+
+		if last_index > max_index {
+			max_index = last_index
+		}
+
+		if last_index < min_index {
+			min_index = last_index
+		}
+
+		field_name := string(s.ast.strings[ast_field_name.a:][:ast_field_name.b])
+		field_name_id := len(s.ir.names)
+
+		append(&s.ir.names, field_name)
+
+		append(&fields, Ir_Index(field_name_id), field_value_id)
+	}
+
+	backing_type := make_int_type_in_range(s, min_index, max_index)
+
+	fields_base := Ir_Index(len(s.ir.extra))
+
+	append(&s.ir.extra, ..fields[:])
+
+	b := Ir_Index(len(s.ir.extra))
+
+
+	append(&s.ir.extra, backing_type, fields_base, Ir_Index(ast_fields_count))
+
+	i := Ir_Index(len(s.ir.types))
+
+	append(&s.ir.types, Ir_Type{tag = .Enum, a = name_id, b = b})
 
 	return append_value(s, type_meta, .Type, i, 0)
 }
@@ -2455,7 +2743,7 @@ analyze_multi_subscript :: proc(
 	return perform_explicit_polymorphism(s, position, target_value, types[:])
 }
 
-find_element :: proc(
+find_struct_element :: proc(
 	s: ^Sema,
 	target_value_type_id: Ir_Index,
 	field: string,
@@ -2495,6 +2783,46 @@ find_element :: proc(
 	return
 }
 
+find_enum_element :: proc(
+	s: ^Sema,
+	enum_type_id: Ir_Index,
+	field: string,
+	position: Position,
+) -> (
+	element_index: Ir_Index,
+	element_value: Ir_Index,
+) {
+	enum_type := s.ir.types[enum_type_id]
+
+	fields_base := s.ir.extra[enum_type.b + 1]
+	fields_count := s.ir.extra[enum_type.b + 2]
+
+	for i in 0 ..< fields_count {
+		name_id := s.ir.extra[fields_base + i * 2]
+		name := s.ir.names[name_id]
+
+		value := s.ir.extra[fields_base + 1 + i * 2]
+
+		if field == name {
+			element_index = i
+			element_value = value
+
+			break
+		}
+	}
+
+	if element_index == IR_INVALID {
+		sema_error(
+			position,
+			"'%s' is not a field in %s",
+			field,
+			type_to_string_temp(s, enum_type_id),
+		)
+	}
+
+	return
+}
+
 analyze_field_access :: proc(
 	s: ^Sema,
 	result_type_id: Ir_Index,
@@ -2527,7 +2855,7 @@ analyze_field_access :: proc(
 		} else {
 			sema_error(
 				position,
-				"%s doesn't support field accessing",
+				"'%s' doesn't support field accessing",
 				type_to_string_temp(s, target_type_id),
 			)
 			return IR_INVALID
@@ -2557,7 +2885,7 @@ analyze_field_access :: proc(
 		case:
 			sema_error(
 				position,
-				"%s has only two fields: len and ptr",
+				"'%s' has only two fields: len and ptr",
 				type_to_string_temp(s, target_type_id),
 			)
 			return IR_INVALID
@@ -2565,28 +2893,32 @@ analyze_field_access :: proc(
 	} else if target_type.tag == .Array {
 		switch field {
 		case "len":
-			return append_int_value(
-				s,
-				intern_type(s, .Signed_Int, 64, 0),
-				u64(target_type.b)
-			)
+			return append_int_value(s, intern_type(s, .Signed_Int, 64, 0), u64(target_type.b))
 		case:
 			sema_error(
 				position,
-				"%s has only one field: len",
+				"'%s' has only one field: len",
 				type_to_string_temp(s, target_type_id),
 			)
 
 			return IR_INVALID
 		}
 	} else if target_type.tag == .Struct {
-		element_index, element_type := find_element(s, target_type_id, field, position)
+		element_index, element_type := find_struct_element(s, target_type_id, field, position)
+
 		if element_index == IR_INVALID do return IR_INVALID
+
 		return append_value(s, element_type, .Get_Struct_Field, target_value_id, element_index)
+	} else if target_type.tag == .Type && s.ir.types[target_value.a].tag == .Enum {
+		element_index, element_value := find_enum_element(s, target_value.a, field, position)
+
+		if element_index == IR_INVALID do return IR_INVALID
+
+		return append_value(s, target_value.a, .Cast, element_value, 0)
 	} else {
 		sema_error(
 			position,
-			"%s doesn't support field accessing",
+			"'%s' doesn't support field accessing",
 			type_to_string_temp(s, target_type_id),
 		)
 		return IR_INVALID
@@ -2600,7 +2932,7 @@ analyze_struct_field_access :: proc(
 	struct_type_id: Ir_Index,
 	field: string,
 ) -> Ir_Index {
-	element_index, element_type := find_element(s, struct_type_id, field, position)
+	element_index, element_type := find_struct_element(s, struct_type_id, field, position)
 	if element_index == IR_INVALID do return IR_INVALID
 
 	index_type := intern_type(s, .Unsigned_Int, 64, 0)
@@ -2844,6 +3176,11 @@ analyze_call :: proc(
 					s.ir.types[type_id].tag == .Multi_Pointer ||
 					s.ir.types[type_id].tag == .Bool
 
+			case .Enum:
+				cannot_cast =
+					s.ir.types[type_id].tag != .Unsigned_Int &&
+					s.ir.types[type_id].tag != .Signed_Int
+
 			case .Struct, .Function, .Slice, .Array, .Type, .Void:
 				cannot_cast = true
 
@@ -2877,6 +3214,11 @@ analyze_call :: proc(
 					s.ir.types[type_id].tag == .Single_Pointer ||
 					s.ir.types[type_id].tag == .Multi_Pointer ||
 					s.ir.types[type_id].tag == .Bool
+
+			case .Enum:
+				cannot_cast =
+					s.ir.types[type_id].tag != .Unsigned_Int &&
+					s.ir.types[type_id].tag != .Signed_Int
 
 			case .Struct, .Function, .Slice, .Array, .Type, .Void:
 				cannot_cast = true

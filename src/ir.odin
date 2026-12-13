@@ -23,6 +23,11 @@ Ir_Type_Tag :: enum {
 	// 	 each field has a name index (into ir.names) and a type index (into ir.types)
 	Struct,
 
+	// a is an index into ir.names for the name of the enum (which might be IR_INVALID for unnamed enums)
+	// b is an index into three entries (backing integer type, fields base, fields count)
+	// 	 each field has a name index (into ir.names) and a value index (into ir.values)
+	Enum,
+
 	// a is the bit width in these
 	Unsigned_Int,
 	Signed_Int,

@@ -19,6 +19,8 @@ Ast_Node_Tag :: enum {
 	Struct,
 	// a is base and b is count and the array contains pairs of (name, value)
 	Untyped_Struct,
+	// a holds an index into strings and b is the amount of bytes the string contains
+	Untyped_Enum_Variant,
 	// a is the bit width
 	Unsigned_Int_Type,
 	Signed_Int_Type,
@@ -30,6 +32,8 @@ Ast_Node_Tag :: enum {
 	Array_Type,
 	// a is the base for fields (pairs of name and type) and b is the amount of fields
 	Struct_Type,
+	// a is the base for fields (pairs of name and an optional value) and b is the amount of fields
+	Enum_Type,
 	// the following are left as an exercise to the reader (they are unary operations, a is unused)
 	Negate,
 	Bool_Not,

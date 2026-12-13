@@ -300,6 +300,9 @@ llvm_compile_type :: proc(l: ^LLVM_Backend, type_id: Ir_Index) -> (llvm_type: ll
 			)
 		}
 
+	case .Enum:
+		return llvm_compile_type(l, l.ir.extra[type.b])
+
 	case .Type:
 		assert(false, "should be unreachable")
 	}
@@ -558,6 +561,7 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			     .Array,
 			     .Untyped_Int,
 			     .Untyped_Float,
+			     .Enum,
 			     .Type,
 			     .Void:
 				unreachable()
@@ -568,6 +572,8 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			case .Unsigned_Int:
 				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
 			case .Signed_Int:
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
+			case .Enum:
 				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
 			case .Float:
 				llvm_value = llvm.BuildUIToFP(l.builder, source, destination, "")
@@ -588,18 +594,14 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 		case .Signed_Int:
 			switch value_type.tag {
 			case .Unsigned_Int:
-				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 0, "")
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 1, "")
 			case .Signed_Int:
-				llvm_value = llvm.BuildIntCast2(
-					l.builder,
-					source,
-					destination,
-					source_type.tag == .Signed_Int ? 1 : 0,
-					"",
-				)
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 1, "")
+			case .Enum:
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 1, "")
 			case .Float:
-				llvm_value =
-					source_type.tag == .Signed_Int ? llvm.BuildSIToFP(l.builder, source, destination, "") : llvm.BuildUIToFP(l.builder, source, destination, "")
+				llvm_value = llvm.BuildSIToFP(l.builder, source, destination, "")
+
 			case .Bool,
 			     .Struct,
 			     .Function,
@@ -623,6 +625,7 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			case .Float:
 				llvm_value = llvm.BuildFPCast(l.builder, source, destination, "")
 			case .Bool,
+			     .Enum,
 			     .Struct,
 			     .Function,
 			     .Single_Pointer,
@@ -643,6 +646,7 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 			case .Single_Pointer, .Multi_Pointer:
 				llvm_value = llvm.BuildPointerCast(l.builder, source, destination, "")
 			case .Bool,
+			     .Enum,
 			     .Struct,
 			     .Signed_Int,
 			     .Float,
@@ -656,7 +660,25 @@ llvm_compile_value :: proc(l: ^LLVM_Backend, value_id: Ir_Index) -> (llvm_value:
 				unreachable()
 			}
 
-		case .Struct, .Function, .Slice, .Array, .Untyped_Int, .Untyped_Float, .Type, .Void:
+		case .Enum:
+			llvm_value = llvm.BuildIntCast2(
+				l.builder,
+				source,
+				destination,
+				(source_type.tag == .Signed_Int || (value_type.tag == .Enum && l.ir.types[l.ir.extra[value.a]].tag == .Signed_Int)) ? 1 : 0,
+				"",
+			)
+
+		case .Untyped_Int:
+			if is_int_type(value_type) || value_type.tag == .Enum {
+				llvm_value = llvm.BuildIntCast2(l.builder, source, destination, 1, "")
+			} else if is_float_type(value_type) {
+				llvm_value = llvm.BuildSIToFP(l.builder, source, destination, "")
+			} else {
+				unreachable()
+			}
+
+		case .Struct, .Function, .Slice, .Array, .Untyped_Float, .Type, .Void:
 			unreachable()
 		}
 
@@ -1053,7 +1075,11 @@ abi_enum_attr :: proc(l: ^LLVM_Backend, name: cstring) -> llvm.AttributeRef {
 	return llvm.CreateEnumAttribute(l.ctx, kind, 0)
 }
 
-abi_type_attr :: proc(l: ^LLVM_Backend, name: cstring, attr_type: llvm.TypeRef) -> llvm.AttributeRef {
+abi_type_attr :: proc(
+	l: ^LLVM_Backend,
+	name: cstring,
+	attr_type: llvm.TypeRef,
+) -> llvm.AttributeRef {
 	kind := llvm.GetEnumAttributeKindForName(name, c.size_t(len(name)))
 
 	return llvm.CreateTypeAttribute(l.ctx, kind, attr_type)
@@ -1340,122 +1366,74 @@ abi_slot :: proc(l: ^LLVM_Backend, slot_type, access_type: llvm.TypeRef) -> llvm
 }
 
 abi_call :: proc(
-    l: ^LLVM_Backend,
-    abi: Abi_Function,
-    callee: llvm.ValueRef,
-    args: []llvm.ValueRef,
+	l: ^LLVM_Backend,
+	abi: Abi_Function,
+	callee: llvm.ValueRef,
+	args: []llvm.ValueRef,
 ) -> llvm.ValueRef {
-    lowered: [dynamic]llvm.ValueRef
-    defer delete(lowered)
+	lowered: [dynamic]llvm.ValueRef
+	defer delete(lowered)
 
-    return_slot: llvm.ValueRef
+	return_slot: llvm.ValueRef
 
-    if abi.ret.kind == .Indirect {
-        return_slot = abi_slot(
-            l,
-            abi.ret.type,
-            abi.ret.type,
-        )
+	if abi.ret.kind == .Indirect {
+		return_slot = abi_slot(l, abi.ret.type, abi.ret.type)
 
-        append(&lowered, return_slot)
-    }
+		append(&lowered, return_slot)
+	}
 
-    for param, i in abi.params {
-        switch param.kind {
-        case .Direct:
-            append(&lowered, args[i])
+	for param, i in abi.params {
+		switch param.kind {
+		case .Direct:
+			append(&lowered, args[i])
 
-        case .Coerce:
-            // Allocate storage for the original aggregate.
-            slot := abi_slot(
-                l,
-                param.type,
-                param.packed,
-            )
+		case .Coerce:
+			// Allocate storage for the original aggregate.
+			slot := abi_slot(l, param.type, param.packed)
 
-            llvm.BuildStore(l.builder, args[i], slot)
+			llvm.BuildStore(l.builder, args[i], slot)
 
-            // Read its representation using the ABI coercion type.
-            packed := llvm.BuildLoad2(
-                l.builder,
-                param.packed,
-                slot,
-                "",
-            )
+			// Read its representation using the ABI coercion type.
+			packed := llvm.BuildLoad2(l.builder, param.packed, slot, "")
 
-            if param.pieces == 1 {
-                append(&lowered, packed)
-            } else {
-                append(
-                    &lowered,
-                    llvm.BuildExtractValue(l.builder, packed, 0, ""),
-                )
+			if param.pieces == 1 {
+				append(&lowered, packed)
+			} else {
+				append(&lowered, llvm.BuildExtractValue(l.builder, packed, 0, ""))
 
-                append(
-                    &lowered,
-                    llvm.BuildExtractValue(l.builder, packed, 1, ""),
-                )
-            }
+				append(&lowered, llvm.BuildExtractValue(l.builder, packed, 1, ""))
+			}
 
-        case .Indirect:
-            slot := abi_slot(
-                l,
-                param.type,
-                param.type,
-            )
+		case .Indirect:
+			slot := abi_slot(l, param.type, param.type)
 
-            llvm.BuildStore(l.builder, args[i], slot)
+			llvm.BuildStore(l.builder, args[i], slot)
 
-            append(&lowered, slot)
-        }
-    }
+			append(&lowered, slot)
+		}
+	}
 
-    call := llvm.BuildCall2(
-        l.builder,
-        abi.type,
-        callee,
-        raw_data(lowered),
-        u32(len(lowered)),
-        "",
-    )
+	call := llvm.BuildCall2(l.builder, abi.type, callee, raw_data(lowered), u32(len(lowered)), "")
 
-    for attr in abi.attrs {
-        llvm.AddCallSiteAttribute(
-            call,
-            attr.index,
-            attr.attr,
-        )
-    }
+	for attr in abi.attrs {
+		llvm.AddCallSiteAttribute(call, attr.index, attr.attr)
+	}
 
-    result := call
+	result := call
 
-    switch abi.ret.kind {
-    case .Direct:
+	switch abi.ret.kind {
+	case .Direct:
 
-    case .Coerce:
-        slot := abi_slot(
-            l,
-            abi.ret.type,
-            abi.ret.packed,
-        )
+	case .Coerce:
+		slot := abi_slot(l, abi.ret.type, abi.ret.packed)
 
-        llvm.BuildStore(l.builder, call, slot)
+		llvm.BuildStore(l.builder, call, slot)
 
-        result = llvm.BuildLoad2(
-            l.builder,
-            abi.ret.type,
-            slot,
-            "",
-        )
+		result = llvm.BuildLoad2(l.builder, abi.ret.type, slot, "")
 
-    case .Indirect:
-        result = llvm.BuildLoad2(
-            l.builder,
-            abi.ret.type,
-            return_slot,
-            "",
-        )
-    }
+	case .Indirect:
+		result = llvm.BuildLoad2(l.builder, abi.ret.type, return_slot, "")
+	}
 
-    return result
+	return result
 }

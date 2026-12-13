@@ -1,0 +1,23 @@
+A :: struct {
+    b : B,
+}
+
+B :: struct {
+    c : C,
+}
+
+C :: struct {
+    d : u8,
+}
+
+main :: fn () -> s32 {
+    a := A.{
+        .b = .{
+            .c = .{
+                .d = 42,
+            },
+        },
+    };
+
+    return s32(a.b.c.d);
+}

@@ -501,6 +501,9 @@ parse_unary_expr :: proc(p: ^Parser) -> Ast_Index {
 	case .Struct:
 		return parse_struct_type(p)
 
+	case .Enum:
+		return parse_enum_type(p)
+
 	case .Int:
 		return parse_int(p)
 
@@ -880,6 +883,58 @@ parse_struct_type :: proc(p: ^Parser) -> Ast_Index {
 	append(&p.ast.extra, ..fields[:])
 
 	return append_node(p, .Struct_Type, fields_base, fields_count, token.position)
+}
+
+parse_enum_type :: proc(p: ^Parser) -> Ast_Index {
+	token := advance_token(p)
+
+	if _, ok := expect_token(p, .Brace_Open); !ok do return AST_INVALID
+
+	fields := make([dynamic]Ast_Index)
+
+	defer delete(fields)
+
+	fields_count: Ast_Index = 0
+
+	for !allow_token(p, .Brace_Close) {
+		if !peek_token(p, .Identifier) {
+			syntax_error(
+				p.current_token.position,
+				"expected an identifier for a field name but got %v",
+				token_tag_string[p.current_token.tag],
+			)
+
+			return AST_INVALID
+		}
+
+		name := parse_identifier(p)
+
+		append(&fields, name)
+
+		if allow_token(p, .Assign) {
+			value := parse_expr(p, .Lowest)
+
+			if value == AST_INVALID do return AST_INVALID
+
+			append(&fields, value)
+		} else {
+			append(&fields, AST_INVALID)
+		}
+
+		fields_count += 1
+
+		if !allow_token(p, .Comma) {
+			if _, ok := expect_token(p, .Brace_Close); !ok do return AST_INVALID
+
+			break
+		}
+	}
+
+	fields_base := Ast_Index(len(p.ast.extra))
+
+	append(&p.ast.extra, ..fields[:])
+
+	return append_node(p, .Enum_Type, fields_base, fields_count, token.position)
 }
 
 parse_int :: proc(p: ^Parser) -> Ast_Index {
@@ -1318,6 +1373,14 @@ parse_pointer_type :: proc(p: ^Parser, single: bool) -> Ast_Index {
 
 parse_untyped_struct :: proc(p: ^Parser) -> Ast_Index {
 	token := advance_token(p)
+
+	if peek_token(p, .Identifier) {
+		identifier_id := parse_identifier(p)
+
+		identifier := p.ast.nodes[identifier_id]
+
+		return append_node(p, .Untyped_Enum_Variant, identifier.a, identifier.b, token.position)
+	}
 
 	if _, ok := expect_token(p, .Brace_Open); !ok do return AST_INVALID
 
