@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/rand"
 import "core:mem"
+import "core:rexcode/isa/ppc/tablegen"
 import "core:strings"
 
 Sema_Global_Binding :: struct {
@@ -301,11 +302,13 @@ append_instruction :: proc(
 	tag: Ir_Instruction_Tag,
 	a: Ir_Index,
 	b: Ir_Index,
+	c: Ir_Index,
 ) -> Ir_Index {
 	instruction := Ir_Instruction {
 		tag = tag,
 		a   = a,
 		b   = b,
+		c   = c,
 	}
 
 	function := &s.ir.functions[s.function]
@@ -3573,7 +3576,7 @@ analyze_function :: proc(
 				new_block(s)
 			}
 
-			append_instruction(s, .Return, IR_INVALID, 0)
+			append_instruction(s, .Return, IR_INVALID, 0, 0)
 		} else {
 			sema_error(
 				position,
@@ -3600,7 +3603,7 @@ ends_with_terminator :: proc(s: ^Sema) -> bool {
 	last_instruction := block.instructions[len(block.instructions) - 1]
 
 	switch last_instruction.tag {
-	case .Return, .Branch, .Conditional_Branch, .Unreachable:
+	case .Return, .Branch, .Conditional_Branch, .Switch, .Unreachable:
 		return true
 
 	case .Value, .Store:
@@ -3620,7 +3623,7 @@ new_block :: proc(s: ^Sema) -> Ir_Index {
 
 	if s.block != IR_INVALID {
 		if !ends_with_terminator(s) {
-			append_instruction(s, .Branch, new_block_id, 0)
+			append_instruction(s, .Branch, new_block_id, 0, 0)
 		}
 	}
 
@@ -3687,12 +3690,15 @@ analyze_stmt :: proc(s: ^Sema, node_id: Ast_Index) -> bool {
 	case .For_In:
 		return analyze_for_in_loop(s, node, position)
 
+	case .Switch:
+		return analyze_switch(s, node, position)
+
 	case:
 		value := analyze_expr(s, IR_INVALID, node_id)
 
 		if value == IR_INVALID do return false
 
-		append_instruction(s, .Value, value, 0)
+		append_instruction(s, .Value, value, 0, 0)
 
 		return true
 	}
@@ -3775,8 +3781,8 @@ analyze_local_binding :: proc(
 		pointer_type := intern_type(s, .Single_Pointer, initializer_value.type, 0)
 		alloca := append_value(s, pointer_type, .Alloca, initializer_value.type, 0)
 
-		append_instruction(s, .Value, alloca, 0)
-		append_instruction(s, .Store, alloca, initializer)
+		append_instruction(s, .Value, alloca, 0, 0)
+		append_instruction(s, .Store, alloca, initializer, 0)
 
 		scope_add(&s.scope, name, alloca, constant, position)
 	}
@@ -3810,7 +3816,7 @@ analyze_return :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 			return false
 		}
 
-		append_instruction(s, .Return, IR_INVALID, 0)
+		append_instruction(s, .Return, IR_INVALID, 0, 0)
 	} else {
 		if node.b == AST_INVALID {
 			sema_error(
@@ -3839,7 +3845,7 @@ analyze_return :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 			return false
 		}
 
-		append_instruction(s, .Return, return_value, 0)
+		append_instruction(s, .Return, return_value, 0, 0)
 	}
 
 	return true
@@ -3859,7 +3865,7 @@ analyze_assign :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 	if target_value.tag == .Load {
 		if !check_type_compatibility(s, position, s.ir.values[stored_value_id].type, target_value.type) do return false
 
-		append_instruction(s, .Store, target_value.a, stored_value_id)
+		append_instruction(s, .Store, target_value.a, stored_value_id, 0)
 
 		return true
 	} else {
@@ -3939,7 +3945,7 @@ analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bo
 
 	true_case_terminates := ends_with_terminator(s)
 	if !true_case_terminates {
-		append_instruction(s, .Branch, continuation_block_id, 0)
+		append_instruction(s, .Branch, continuation_block_id, 0, 0)
 	}
 
 	s.block = false_case_block_id
@@ -3948,20 +3954,21 @@ analyze_if_condition :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bo
 
 	false_case_terminates := ends_with_terminator(s)
 	if !false_case_terminates {
-		append_instruction(s, .Branch, continuation_block_id, 0)
+		append_instruction(s, .Branch, continuation_block_id, 0, 0)
 	}
 
 	s.block = previous_block_id
 
-	pair_index := len(s.ir.extra)
-
-	append(&s.ir.extra, true_case_block_id)
-	append(&s.ir.extra, false_case_block_id)
-
 	pop_last_branch(s)
 
 	if get_last_instruction(s).tag != .Conditional_Branch {
-		append_instruction(s, .Conditional_Branch, condition, Ir_Index(pair_index))
+		append_instruction(
+			s,
+			.Conditional_Branch,
+			condition,
+			true_case_block_id,
+			false_case_block_id,
+		)
 	}
 
 	if true_case_terminates && false_case_terminates {
@@ -4000,7 +4007,7 @@ analyze_while_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool
 
 	analyze_block(s, s.ast.nodes[node.b], position) or_return
 
-	append_instruction(s, .Branch, s.loop_repeat, 0)
+	append_instruction(s, .Branch, s.loop_repeat, 0, 0)
 
 	s.block = IR_INVALID
 
@@ -4025,10 +4032,7 @@ analyze_while_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool
 
 	pair_index := len(s.ir.extra)
 
-	append(&s.ir.extra, repeated_block_id)
-	append(&s.ir.extra, continuation_block_id)
-
-	append_instruction(s, .Conditional_Branch, condition, Ir_Index(pair_index))
+	append_instruction(s, .Conditional_Branch, condition, repeated_block_id, continuation_block_id)
 
 	s.block = repeated_block_id
 
@@ -4082,7 +4086,7 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 
 		analyze_stmt(s, repeat_stmt) or_return
 
-		append_instruction(s, .Branch, header_block_id, 0)
+		append_instruction(s, .Branch, header_block_id, 0, 0)
 	} else {
 		s.loop_repeat = header_block_id
 	}
@@ -4095,7 +4099,7 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 
 	analyze_block(s, s.ast.nodes[node.b], position) or_return
 
-	append_instruction(s, .Branch, s.loop_repeat, 0)
+	append_instruction(s, .Branch, s.loop_repeat, 0, 0)
 
 	s.block = IR_INVALID
 
@@ -4121,10 +4125,7 @@ analyze_for_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
 
 	pair_index := len(s.ir.extra)
 
-	append(&s.ir.extra, repeated_block_id)
-	append(&s.ir.extra, continuation_block_id)
-
-	append_instruction(s, .Conditional_Branch, condition, Ir_Index(pair_index))
+	append_instruction(s, .Conditional_Branch, condition, repeated_block_id, continuation_block_id)
 
 	s.block = continuation_block_id
 
@@ -4197,12 +4198,12 @@ analyze_for_in_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> boo
 	index_local := append_value(s, index_ptr_type_id, .Alloca, index_type_id, 0)
 	element_local := append_value(s, element_ptr_type_id, .Alloca, element_type_id, 0)
 
-	append_instruction(s, .Value, slice_local, 0)
-	append_instruction(s, .Value, index_local, 0)
-	append_instruction(s, .Value, element_local, 0)
+	append_instruction(s, .Value, slice_local, 0, 0)
+	append_instruction(s, .Value, index_local, 0, 0)
+	append_instruction(s, .Value, element_local, 0, 0)
 
-	append_instruction(s, .Store, slice_local, slice)
-	append_instruction(s, .Store, index_local, append_int_value(s, index_type_id, 0))
+	append_instruction(s, .Store, slice_local, slice, 0)
+	append_instruction(s, .Store, index_local, append_int_value(s, index_type_id, 0), 0)
 
 	scope_add(&s.scope, name, element_local, false, s.ast.positions[name_node_id])
 
@@ -4217,8 +4218,8 @@ analyze_for_in_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> boo
 		one := append_int_value(s, index_type_id, 1)
 		next := append_value(s, index_type_id, .Add, i, one)
 
-		append_instruction(s, .Store, index_local, next)
-		append_instruction(s, .Branch, header_block_id, 0)
+		append_instruction(s, .Store, index_local, next, 0)
+		append_instruction(s, .Branch, header_block_id, 0, 0)
 	}
 
 	// body entry: element = slice[index]
@@ -4232,13 +4233,13 @@ analyze_for_in_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> boo
 		element_ptr := append_value(s, element_ptr_type_id, .Get_Element_Ptr, base, i)
 		element := append_value(s, element_type_id, .Load, element_ptr, 0)
 
-		append_instruction(s, .Store, element_local, element)
+		append_instruction(s, .Store, element_local, element, 0)
 	}
 
 	// analyze_block branches from body_block_id into its own first block
 	analyze_block(s, s.ast.nodes[node.b], position) or_return
 
-	append_instruction(s, .Branch, s.loop_repeat, 0)
+	append_instruction(s, .Branch, s.loop_repeat, 0, 0)
 
 	s.block = IR_INVALID
 
@@ -4255,10 +4256,7 @@ analyze_for_in_loop :: proc(s: ^Sema, node: Ast_Node, position: Position) -> boo
 
 		pair_index := len(s.ir.extra)
 
-		append(&s.ir.extra, body_block_id)
-		append(&s.ir.extra, continuation_block_id)
-
-		append_instruction(s, .Conditional_Branch, condition, Ir_Index(pair_index))
+		append_instruction(s, .Conditional_Branch, condition, body_block_id, continuation_block_id)
 	}
 
 	s.block = continuation_block_id
@@ -4288,7 +4286,7 @@ analyze_break_stmt :: proc(s: ^Sema, position: Position) -> bool {
 		&s.loop_breaks,
 		Ir_Instruction_Position {
 			block = s.block,
-			instruction = append_instruction(s, .Branch, 0, 0),
+			instruction = append_instruction(s, .Branch, 0, 0, 0),
 		},
 	)
 
@@ -4302,7 +4300,106 @@ analyze_continue_stmt :: proc(s: ^Sema, position: Position) -> bool {
 		return false
 	}
 
-	append_instruction(s, .Branch, s.loop_repeat, 0)
+	append_instruction(s, .Branch, s.loop_repeat, 0, 0)
+
+	return true
+}
+
+analyze_switch :: proc(s: ^Sema, node: Ast_Node, position: Position) -> bool {
+	target := analyze_expr(s, IR_INVALID, node.a)
+
+	if target == IR_INVALID do return false
+
+	target_type_id := s.ir.values[target].type
+	target_type := s.ir.types[target_type_id]
+
+	if !is_int_type(target_type) && !is_float_type(target_type) && target_type.tag != .Enum {
+		sema_error(
+			position,
+			"expected an integer, float, or enum, got '%s'",
+			type_to_string_temp(s, target_type_id),
+		)
+
+		return false
+	}
+
+	header_block_id := s.block
+
+	cases_base := s.ast.extra[node.b + 1]
+	cases_count := s.ast.extra[node.b + 2]
+
+	cases := make([]Ir_Index, cases_count * 2)
+
+	defer delete(cases)
+
+	case_blocks_end := make([]Ir_Index, cases_count)
+
+	defer delete(case_blocks_end)
+
+	for i : Ast_Index = 0; i < cases_count; i += 1 {
+		case_value_node := s.ast.extra[cases_base + i * 2]
+		case_block_node := s.ast.extra[cases_base + i * 2 + 1]
+
+		case_value := analyze_expr(s, target_type_id, case_value_node)
+
+		if case_value == IR_INVALID do return false
+
+		case_value_type_id := s.ir.values[case_value].type
+
+		if !check_type_compatibility(s, s.ast.positions[case_value_node], case_value_type_id, target_type_id) do return false
+
+		cases[i * 2] = case_value
+		cases[i * 2 + 1] = s.block + 1
+
+		analyze_block(s, s.ast.nodes[case_block_node], s.ast.positions[case_block_node]) or_return
+
+		case_blocks_end[i] = s.block
+	}
+
+	default_block_node := s.ast.extra[node.b]
+
+	default_block_start := s.block + 1
+
+	if default_block_node != AST_INVALID {
+		analyze_block(s, s.ast.nodes[default_block_node], s.ast.positions[default_block_node]) or_return
+	}
+
+	function := &s.ir.functions[s.function]
+
+	continuation_block_id := Ir_Index(len(function.blocks))
+
+	append(&function.blocks, Ir_Block{})
+
+	if default_block_node != AST_INVALID {
+		pop_last_branch(s)
+
+		append_instruction(s, .Branch, continuation_block_id, 0, 0)
+	}
+
+	for case_block_end in case_blocks_end {
+		s.block = case_block_end
+
+		pop_last_branch(s)
+
+		append_instruction(s, .Branch, continuation_block_id, 0, 0)
+	}
+
+
+	base := Ir_Index(len(s.ir.extra))
+
+	append(&s.ir.extra, ..cases)
+
+	b := Ir_Index(len(s.ir.extra))
+
+	append(&s.ir.extra, base, Ir_Index(cases_count))
+
+	s.block = header_block_id
+
+	pop_last_branch(s)
+
+	append_instruction(s, .Switch, target, default_block_node != AST_INVALID ? default_block_start : continuation_block_id, b)
+
+	s.block = continuation_block_id
 
 	return true
 }

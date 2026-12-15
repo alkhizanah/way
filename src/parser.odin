@@ -34,7 +34,6 @@ advance_token :: proc(p: ^Parser) -> Token {
 	return p.previous_token
 }
 
-@(require_results)
 allow_token :: proc(p: ^Parser, tag: Token_Tag) -> bool {
 	if peek_token(p, tag) {
 		advance_token(p)
@@ -178,6 +177,9 @@ parse_stmt :: proc(p: ^Parser) -> Ast_Index {
 
 	case .If:
 		return parse_conditional(p)
+
+	case .Switch:
+		return parse_switch(p)
 
 	case .Return:
 		return parse_return(p)
@@ -413,6 +415,109 @@ parse_conditional :: proc(p: ^Parser) -> Ast_Index {
 	append(&p.ast.extra, true_case, false_case)
 
 	return append_node(p, .If, condition, b, token.position)
+}
+
+parse_switch :: proc(p: ^Parser) -> Ast_Index {
+	token := advance_token(p)
+
+	target := parse_expr(p, .Lowest)
+
+	if target == AST_INVALID do return AST_INVALID
+
+	if _, ok := expect_token(p, .Brace_Open); !ok do return AST_INVALID
+
+	default_block := AST_INVALID
+
+	cases := make([dynamic]Ast_Index)
+
+	defer delete(cases)
+
+	cases_count := 0
+
+	for !allow_token(p, .Brace_Close) {
+		if allow_token(p, .Else) {
+			if default_block != AST_INVALID {
+				syntax_error(
+					p.current_token.position,
+					"default block already defined",
+				)
+
+				return AST_INVALID
+			}
+
+			if _, ok := expect_token(p, .Fat_Right_Arrow); !ok do return AST_INVALID
+
+			if peek_token(p, .Brace_Open) {
+				default_block = parse_block(p)
+
+				if default_block == AST_INVALID do return AST_INVALID
+
+				allow_token(p, .Comma)
+			} else {
+				stmt := parse_stmt(p)
+
+				if stmt == AST_INVALID do return AST_INVALID
+
+				index := len(p.ast.extra)
+
+				append(&p.ast.extra, stmt)
+
+				default_block = append_node(p, .Block, Ast_Index(index), 1, token.position)
+
+				if peek_token(p, .Comma) {
+					advance_token(p)
+				} else if _, ok := expect_token(p, .Brace_Close); !ok {
+					return AST_INVALID
+				}
+			}
+		} else {
+			case_value := parse_expr(p, .Lowest)
+
+			if case_value == AST_INVALID do return AST_INVALID
+
+			if _, ok := expect_token(p, .Fat_Right_Arrow); !ok do return AST_INVALID
+
+			case_block := AST_INVALID
+
+			if peek_token(p, .Brace_Open) {
+				case_block = parse_block(p)
+
+				if case_block == AST_INVALID do return AST_INVALID
+
+				allow_token(p, .Comma)
+			} else {
+				stmt := parse_stmt(p)
+
+				if stmt == AST_INVALID do return AST_INVALID
+
+				index := len(p.ast.extra)
+
+				append(&p.ast.extra, stmt)
+
+				case_block = append_node(p, .Block, Ast_Index(index), 1, token.position)
+
+				if peek_token(p, .Comma) {
+					advance_token(p)
+				} else if _, ok := expect_token(p, .Brace_Close); !ok {
+					return AST_INVALID
+				}
+			}
+
+			append(&cases, case_value, case_block)
+
+			cases_count += 1
+		}
+	}
+
+	base := Ast_Index(len(p.ast.extra))
+
+	append(&p.ast.extra, ..cases[:])
+
+	b := Ast_Index(len(p.ast.extra))
+
+	append(&p.ast.extra, default_block, base, Ast_Index(cases_count))
+
+	return append_node(p, .Switch, target, b, token.position)
 }
 
 parse_return :: proc(p: ^Parser) -> Ast_Index {

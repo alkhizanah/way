@@ -96,6 +96,9 @@ Ast_Node_Tag :: enum {
 	For,
 	// a is an index into the sequence (identifier, slice) in extra and b is an index to Block
 	For_In,
+	// a is an index to the target and b is an index to pair of (default case block (might be AST_INVALID), base, count)
+	// the array contains pairs of (value index, case block index)
+	Switch,
 	// a is an index into pair (name index, type index) in extra and b is an index to the value
 	Variable,
 	// a is an index into pair (name index, type index) in extra and b is an index to the value

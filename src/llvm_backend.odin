@@ -984,11 +984,29 @@ llvm_compile_instruction :: proc(l: ^LLVM_Backend, instruction: Ir_Instruction) 
 	case .Branch:
 		llvm.BuildBr(l.builder, l.blocks[instruction.a])
 
+	case .Switch:
+		condition := llvm_compile_value(l, instruction.a)
+
+		default_block := l.blocks[instruction.b]
+
+		cases_base := l.ir.extra[instruction.c]
+		cases_count := l.ir.extra[instruction.c + 1]
+
+		llvm_switch := llvm.BuildSwitch(l.builder, condition, default_block, u32(cases_count))
+
+		for i : Ir_Index = 0; i < cases_count; i += 1 {
+			case_value := llvm_compile_value(l, l.ir.extra[cases_base + i * 2])
+			case_block := l.blocks[l.ir.extra[cases_base + i * 2 + 1]]
+
+			llvm.AddCase(llvm_switch, case_value, case_block)
+		}
+
+
 	case .Conditional_Branch:
 		condition := llvm_compile_value(l, instruction.a)
 
-		then_block := l.blocks[l.ir.extra[instruction.b]]
-		else_block := l.blocks[l.ir.extra[instruction.b + 1]]
+		then_block := l.blocks[instruction.b]
+		else_block := l.blocks[instruction.c]
 
 		llvm.BuildCondBr(l.builder, condition, then_block, else_block)
 

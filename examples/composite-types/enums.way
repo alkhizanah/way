@@ -1,3 +1,4 @@
+
 Type :: enum {
     Signed_Int,
     Unsigned_Int,
@@ -7,12 +8,10 @@ Type :: enum {
 printf :: fn ([*]u8) => foreign;
 
 print_type :: fn (type : Type) {
-    if type == .Signed_Int {
-        printf("Signed_Int");
-    } else if type == .Unsigned_Int {
-        printf("Unsigned_Int");
-    } else if type == .Float {
-        printf("Float");
+    switch type {
+        .Signed_Int => printf("Signed_Int"),
+        .Unsigned_Int => printf("Unsigned_Int"),
+        .Float => printf("Float"),
     }
 }
 

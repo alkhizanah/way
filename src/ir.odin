@@ -151,10 +151,13 @@ Ir_Instruction_Tag :: enum {
 	// a is an index to value which is the pointer, and b is an index to the value to store
 	Store,
 
+	// a is an index to the target, b is an index to the default block, and c is an index to the switch cases
+	Switch,
+
 	// a is a block index to branch into
 	Branch,
 
-	// a is a value index which is the condition and b is an index to a pair of (true case block index, false case block index) in extra
+	// a is a value index which is the condition and b is an index to true case block index, and c is false case block index
 	Conditional_Branch,
 
 	// a is a value index which may be IR_INVALID then the function returns with no value
@@ -167,6 +170,7 @@ Ir_Instruction_Tag :: enum {
 Ir_Instruction :: struct {
 	a:   Ir_Index,
 	b:   Ir_Index,
+	c:   Ir_Index,
 	tag: Ir_Instruction_Tag,
 }
 

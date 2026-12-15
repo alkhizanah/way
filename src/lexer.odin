@@ -67,6 +67,7 @@ Token_Tag :: enum {
 	For,
 	In,
 	If,
+	Switch,
 	Else,
 	True,
 	False,
@@ -130,6 +131,7 @@ token_tag_string := [Token_Tag]string {
 	.For                = "for",
 	.In                 = "in",
 	.If                 = "if",
+	.Switch             = "switch",
 	.Else               = "else",
 	.True               = "true",
 	.False              = "false",
@@ -316,6 +318,8 @@ next_token :: proc(l: ^Lexer) -> (token: Token) {
 			token.tag = .In
 		case "if":
 			token.tag = .If
+		case "switch":
+			token.tag = .Switch
 		case "else":
 			token.tag = .Else
 		case "true":
